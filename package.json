@@ -1,0 +1,24 @@
+﻿{
+    "name":  "just-eat-mcp",
+    "version":  "1.0.0",
+    "description":  "MCP server for Just Eat UK: restaurants, menus, reviews, what\u0027s open, orders, payment methods",
+    "main":  "src/index.js",
+    "scripts":  {
+                    "test":  "node test/smoke.js",
+                    "login":  "node src/login.js",
+                    "start":  "node src/index.js"
+                },
+    "keywords":  [
+
+                 ],
+    "author":  "",
+    "license":  "ISC",
+    "type":  "module",
+    "dependencies":  {
+                         "@modelcontextprotocol/sdk":  "^1.32.2",
+                         "zod":  "^4.6.7"
+                     },
+    "bin":  {
+                "just-eat-mcp":  "src/index.js"
+            }
+}
