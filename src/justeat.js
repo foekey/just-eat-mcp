@@ -168,14 +168,18 @@ export async function resolveRestaurant(ref, postcode) {
       d.restaurants.find((x) => x.name.toLowerCase().includes(lc));
     if (r) return hit(r, d);
   }
-  if (slugish) {
+  // One-word slugs exist too (e.g. "kishnw6"): try them, but only accept a confirmed match.
+  if (slugish || /^[A-Za-z0-9]+$/.test(s)) {
     try {
       const d = await request(`${API}/discovery/${TENANT}/restaurants/enriched/byslug/${lc}`, { cacheMs: 5 * MIN });
       const r = d.restaurants?.find((x) => x.uniqueName.toLowerCase() === lc);
-      return r ? hit(r, d) : { slug: lc };
+      if (r) return hit(r, d);
+      if (slugish) return { slug: lc };
     } catch {
-      return { slug: lc };
+      if (slugish) return { slug: lc };
     }
+    // A one-word slug is real if the restaurant has a menu file.
+    if ((await fetch(`${MENU_CDN}/${lc}_uk_manifest.json`, { method: "HEAD" }).catch(() => null))?.ok) return { slug: lc };
   }
   throw new JustEatError(
     `Couldn't find restaurant "${s}". Pass its slug (e.g. "curryish-tandoori-and-grill-hull"), or include a postcode so I can look it up by id or name.`,
