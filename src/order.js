@@ -9,6 +9,7 @@ import { API, MENU_CDN, TENANT, request, JustEatError } from "./client.js";
 import { account, locationFor } from "./justeat.js";
 import { emptyBasket } from "./sitecash.js";
 import { setCheckoutAddress } from "./location.js";
+import { cashKnown } from "./cashscan.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const CARDS_FILE = process.env.JUST_EAT_CARDS_FILE || path.join(ROOT, ".preferred-cards.json");
@@ -170,7 +171,7 @@ function moneyOf(obj, keys) {
 }
 
 /** Step 1: creates a basket and returns a summary + order_ref. Pays nothing. */
-export async function prepareOrder({ slug, postcode, service = "delivery", items, deliverTo = null }) {
+export async function prepareOrder({ slug, postcode, service = "delivery", items, deliverTo = null, payWith = "card", cashPaysWith = null }) {
   const { m, it, det } = await menuFiles(slug);
   const menu = (m.Menus || []).find((x) => x.ServiceTypes?.includes(service)) || m.Menus?.[0];
   if (!menu) throw new JustEatError("This restaurant has no menu right now.", 404);
@@ -213,8 +214,26 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
         addressError = e.message;
       }
   }
-  const [checkout, payOpts] = await Promise.all([account.checkout(basketId).catch((e) => ({ error: e.message })), account.paymentOptions(basketId).catch((e) => ({ error: e.message }))]);
-  const total = moneyOf(basket, ["BasketSummary.BasketTotals.Total", "BasketTotals.Total", "Total"]) ?? moneyOf(checkout, ["total", "basketTotal", "totals.total"]);
+  // Cash on delivery: set the payment method now, because it changes the total (vouchers usually
+  // can't be used with cash), so the user confirms the real amount.
+  let cashError = null, paysWith = null;
+  if (payWith === "cash") {
+    const known = cashKnown(slug);
+    if (known === false) cashError = "this takeaway doesn't take cash on delivery (from the cash check)";
+    else
+      try {
+        const pre = await account.checkout(basketId);
+        const pence = pre?.purchase?.total?.price?.amount;
+        paysWith = Math.max(pence || 0, Math.round((cashPaysWith || 0) * 100));
+        await request(`${API}/checkout/${TENANT}/${basketId}`, { ...A, method: "PATCH", body: [{ op: "add", path: "/payment", value: { methods: [{ type: "cash", additionalData: { paysWith } }] } }] });
+      } catch (e) {
+        cashError = e.message;
+      }
+  }
+  const [checkout, payOpts] = await Promise.all([account.checkout(basketId).catch((e) => ({ error: e.message })), payWith === "cash" ? null : account.paymentOptions(basketId).catch((e) => ({ error: e.message }))]);
+  const totalPence = checkout?.purchase?.total?.price?.amount;
+  const total = totalPence != null ? totalPence / 100 : moneyOf(basket, ["BasketSummary.BasketTotals.Total", "BasketTotals.Total", "Total"]) ?? moneyOf(checkout, ["total", "basketTotal", "totals.total"]);
+  if (payWith === "cash" && totalPence != null && paysWith < totalPence) paysWith = totalPence;
   const preferred = readPreferredCards();
   const saved = findSavedCards(payOpts);
   const pick = pickCard(saved, preferred);
@@ -229,7 +248,12 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
       const a = checkout?.fulfilment?.location?.address;
       return a ? [...(a.lines || []), a.locality, a.postalCode].filter(Boolean).join(", ") : service === "delivery" ? "your default Just Eat address" : undefined;
     })(),
-    card: pick ? `${pick.preferred.label} (${pick.card.brand || "card"} ending ${pick.card.last4})` : null,
+    payment:
+      payWith === "cash"
+        ? `Cash on delivery: pay the driver £${(total ?? 0).toFixed(2)}${paysWith && totalPence && paysWith > totalPence ? ` (you'll hand over £${(paysWith / 100).toFixed(2)}, change £${((paysWith - totalPence) / 100).toFixed(2)})` : " (exact amount)"}`
+        : pick
+          ? `Card: ${pick.preferred.label} (${pick.card.brand || "card"} ending ${pick.card.last4})`
+          : null,
   };
 
   const problems = [];
@@ -240,7 +264,9 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
   const norm = (x) => String(x || "").replace(/\s+/g, "").toUpperCase();
   if (service === "delivery" && coPc && norm(coPc) !== norm(postcode))
     problems.push(`Just Eat would deliver this to ${summary.deliverTo}, not ${postcode}. Pick that address at checkout in the Just Eat app or site, or switch back with use_address.`);
-  if (!preferred.length) problems.push("No preferred cards saved yet. Use set_preferred_cards first.");
+  if (payWith === "cash") {
+    if (cashError) problems.push(`Can't pay cash here: ${cashError}`);
+  } else if (!preferred.length) problems.push("No preferred cards saved yet. Use set_preferred_cards first, or pay cash on delivery (pay_with: cash).");
   else if (!pick) problems.push(`None of your preferred cards is saved on your Just Eat account (saved: ${saved.map((s) => `${s.brand || "card"} ${s.last4}`).join(", ") || "none found"}). Add the card in the Just Eat app, or update set_preferred_cards.`);
   if (issues.length) problems.push(`Just Eat reports checkout issues: ${JSON.stringify(issues).slice(0, 400)}`);
   if (total == null) problems.push("Couldn't read the order total, so it won't be paid automatically.");
@@ -251,7 +277,7 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
   }
 
   const ref = crypto.randomBytes(4).toString("hex").toUpperCase();
-  pending.set(ref, { basketId, zip: loc.postcode, total, card: pick.card, summary, expires: Date.now() + PENDING_MS });
+  pending.set(ref, { basketId, zip: loc.postcode, total, totalPence, payWith, paysWith, card: pick?.card, summary, expires: Date.now() + PENDING_MS });
   return {
     ready: true,
     order_ref: ref,
@@ -273,7 +299,7 @@ export async function cancelPending(ref) {
   return true;
 }
 
-/** Step 2: pays with the chosen card. Caller must have confirmed with the user. */
+/** Step 2: places the order (card or cash on delivery). Caller must have confirmed with the user. */
 export async function placeOrder(ref) {
   const p = pending.get(ref);
   if (!p || p.expires < Date.now()) {
@@ -281,6 +307,7 @@ export async function placeOrder(ref) {
     throw new JustEatError("That order_ref is unknown or expired. Run prepare_order again.", 404);
   }
   pending.delete(ref); // one shot: never pay the same ref twice
+  if (p.payWith === "cash") return placeCashOrder(p);
 
   // Price guard: stop if the basket total changed since the user confirmed it.
   const now = await account.basket(p.basketId);
@@ -304,5 +331,34 @@ export async function placeOrder(ref) {
     orderId: orderId || null,
     ...(actionUrl ? { needsApproval: actionUrl, note: "Your bank wants you to approve this payment. Open the link and approve it; the order goes through once you do." } : {}),
     ...(!orderId && !actionUrl ? { note: "Just Eat didn't return an order id. Check get_order_history before trying again, so you don't order twice.", response: text.slice(0, 600) } : {}),
+  };
+}
+
+/** Cash on delivery: exactly what the website sends (captured from a real cash order). */
+async function placeCashOrder(p) {
+  const co = await account.checkout(p.basketId);
+  const pence = co?.purchase?.total?.price?.amount;
+  if (pence !== p.totalPence)
+    throw new JustEatError(`The total changed from £${(p.totalPence / 100).toFixed(2)} to £${(pence / 100).toFixed(2)}. Nothing was ordered. Run prepare_order again.`, 409);
+  if (co?.issues?.length) throw new JustEatError(`Just Eat reports checkout issues, so nothing was ordered: ${JSON.stringify(co.issues).slice(0, 300)}`, 409);
+  const paysWith = Math.max(p.paysWith || 0, pence);
+  const res = await request(`${API}/checkout/${TENANT}/${p.basketId}/payments`, {
+    ...A,
+    method: "POST",
+    body: {
+      currency: "GBP",
+      total: pence,
+      methods: [{ type: "cash", amount: pence, fee: 0, additionalData: { paysWith }, messages: null }],
+      returnUrl: `https://www.just-eat.co.uk/checkout?basket=${p.basketId}#checkout`,
+    },
+  });
+  const accepted = res?.status?.code === "accepted";
+  return {
+    summary: p.summary,
+    orderId: res?.status?.orderId || null,
+    status: res?.status?.code || "unknown",
+    ...(accepted
+      ? { note: `Order placed. Pay the driver £${(pence / 100).toFixed(2)} in cash${paysWith > pence ? ` (have £${(paysWith / 100).toFixed(2)} ready, change £${((paysWith - pence) / 100).toFixed(2)})` : ""}. To cancel, do it straight away in the Just Eat app (Help with your order).` }
+      : { note: "Just Eat didn't confirm the order. Check get_order_history before trying again, so you don't order twice.", response: JSON.stringify(res).slice(0, 400) }),
   };
 }

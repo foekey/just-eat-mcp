@@ -605,7 +605,7 @@ tool(
 
 tool(
   "prepare_order",
-  "Step 1 of ordering. Supports sizes and choices (sauces, salad, toppings: see get_menu_item). Builds a Just Eat basket and picks the first of your preferred cards that's saved on your account. Pays nothing. Returns a summary and an order_ref: show the summary to the user and get a clear yes before place_order.",
+  "Step 1 of ordering. Supports sizes and choices (sauces, salad, toppings: see get_menu_item) and paying by card (first preferred card saved on the account) or cash on delivery (pay_with: cash; pay the driver). Builds a Just Eat basket and fills the checkout. Pays and orders nothing. Returns a summary and an order_ref: show the summary to the user and get a clear yes before place_order.",
   {
     restaurant,
     postcode,
@@ -622,6 +622,8 @@ tool(
       )
       .min(1)
       .max(30),
+    pay_with: z.enum(["card", "cash"]).optional().describe("card (default) or cash = pay the driver in cash on delivery"),
+    cash_change_from: z.number().positive().optional().describe("Cash only: the note you'll pay with (e.g. 20 for a £20 note) so the driver brings change"),
   },
   needAuth(async (a) => {
     const p = pc(a.postcode);
@@ -633,7 +635,7 @@ tool(
       const def = list.find((x) => x.postcode.replace(/\s+/g, "").toUpperCase() === p.replace(/\s+/g, "").toUpperCase()) || list.find((x) => x.isAccountDefault);
       chosen = def ? { lines: def.lines, postcode: def.postcode } : null;
     }
-    return order.prepareOrder({ slug, postcode: chosen?.postcode || p, service: a.service, items: a.items, deliverTo: chosen?.lines ? { ...chosen.lines, postcode: chosen.postcode, lat: chosen.lat, lng: chosen.lng, area: chosen.area } : null });
+    return order.prepareOrder({ slug, postcode: chosen?.postcode || p, service: a.service, items: a.items, payWith: a.pay_with || "card", cashPaysWith: a.cash_change_from || null, deliverTo: chosen?.lines ? { ...chosen.lines, postcode: chosen.postcode, lat: chosen.lat, lng: chosen.lng, area: chosen.area } : null });
   }),
   WRITE,
 );
@@ -642,15 +644,15 @@ async function userConfirms(summary) {
   if (!server.server.getClientCapabilities()?.elicitation) return null; // client can't ask: fall back to the typed phrase
   const lines = summary.items.map((i) => `  ${i.quantity} x ${i.name}`).join("\n");
   const r = await server.server.elicitInput({
-    message: `Place this Just Eat order and pay now?\n\n${summary.restaurant} (${summary.service})\n${lines}\nTotal: £${summary.total}\nCard: ${summary.card}${summary.deliverTo && typeof summary.deliverTo === "string" ? `\nTo: ${summary.deliverTo}` : ""}`,
-    requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Yes, place the order and pay" } }, required: ["confirm"] },
+    message: `Place this Just Eat order and pay now?\n\n${summary.restaurant} (${summary.service})\n${lines}\nTotal: £${summary.total}\nPayment: ${summary.payment}${summary.deliverTo && typeof summary.deliverTo === "string" ? `\nTo: ${summary.deliverTo}` : ""}`,
+    requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Yes, place the order" } }, required: ["confirm"] },
   });
   return r.action === "accept" && r.content?.confirm === true;
 }
 
 tool(
   "place_order",
-  "Step 2 of ordering: pays for a prepared order with the chosen card. ONLY call this after the user has seen the prepare_order summary and clearly said yes in this conversation. user_confirmation must be 'PAY <order_ref>'. The user is asked to confirm again before payment where the client supports it.",
+  "Step 2 of ordering: places a prepared order and pays with the chosen card, or places it as cash on delivery. ONLY call this after the user has seen the prepare_order summary and clearly said yes in this conversation. user_confirmation must be 'PAY <order_ref>'. The user is asked to confirm again before payment where the client supports it.",
   { order_ref: z.string(), user_confirmation: z.string().describe("Exactly 'PAY <order_ref>', after the user said yes") },
   needAuth(async (a) => {
     const ref = a.order_ref.trim().toUpperCase();

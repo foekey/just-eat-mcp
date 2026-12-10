@@ -202,6 +202,9 @@ export async function scanArea({ postcode, openNowOnly = false, skipChains = tru
   return summarise(job);
 }
 
+/** Cached cash answer for a place: true / false, or null if not checked recently. */
+export const cashKnown = (slug) => fresh(String(slug).toLowerCase())?.acceptsCash ?? null;
+
 /** Single check that reuses saved results. */
 export async function checkOne(slug, postcode, service) {
   slug = slug.toLowerCase();
