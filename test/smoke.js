@@ -4,7 +4,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 const PC = process.argv[2] || process.env.JUST_EAT_POSTCODE || "SW1A 1AA";
 const client = new Client({ name: "claude-smoke-test", version: "1" });
-await client.connect(new StdioClientTransport({ command: process.execPath, args: ["src/index.js"], env: { ...process.env } }));
+await client.connect(new StdioClientTransport({ command: process.execPath, args: ["src/index.js"], env: { ...process.env, JUST_EAT_AUTO_LOGIN: "0", JUST_EAT_AUTO_SCAN: "0" } }));
 
 const { tools } = await client.listTools();
 console.log(`${tools.length} tools: ${tools.map((t) => t.name).join(", ")}\n`);

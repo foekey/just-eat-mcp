@@ -8,6 +8,17 @@ import * as je from "./justeat.js";
 import { HELP_TOPICS, searchHelp } from "./help.js";
 import { scanArea, checkOne, autoScan } from "./cashscan.js";
 import { autoLogin, SNIPPET } from "./autologin.js";
+import * as order from "./order.js";
+
+// One sign-in window at a time, shared by first-start login and the login tool.
+let loginJob = null;
+function startLogin(timeoutMs) {
+  loginJob ||= autoLogin({ timeoutMs }).then((r) => {
+    if (r.ok && DEFAULT_POSTCODE && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(DEFAULT_POSTCODE);
+    return r;
+  }).finally(() => (loginJob = null));
+  return loginJob;
+}
 
 const DEFAULT_POSTCODE = process.env.JUST_EAT_POSTCODE || "";
 const server = new McpServer({ name: "just-eat", version: "1.0.0" });
@@ -20,8 +31,8 @@ const pc = (p) => {
   return v;
 };
 
-function tool(name, description, shape, fn) {
-  server.registerTool(name, { description, inputSchema: shape, annotations: { readOnlyHint: true, openWorldHint: true } }, async (args) => {
+function tool(name, description, shape, fn, annotations = { readOnlyHint: true, openWorldHint: true }) {
+  server.registerTool(name, { description, inputSchema: shape, annotations }, async (args) => {
     try {
       return ok(await fn(args || {}));
     } catch (e) {
@@ -278,23 +289,21 @@ tool("contact_support", "How to contact Just Eat customer support for an order p
 
 // ======================= Account (login needed) =======================
 const needAuth = (fn) => async (a) => {
-  if (!hasAuth()) throw new Error("Not logged in to Just Eat yet. Call the `login` tool (it opens Just Eat and picks up the login by itself), then try again.");
+  if (!hasAuth()) throw new Error("Not logged in to Just Eat yet. Call the `login` tool (it opens a Just Eat sign-in window and picks up the login by itself), then try again.");
   return fn(a);
 };
 
 tool(
   "login",
-  "Log in to Just Eat hands-free. Opens just-eat.co.uk in the browser and puts a one-line console command on the clipboard; the user pastes it into the browser console (F12 -> Console -> Ctrl+V -> Enter) and this tool picks the login up from the clipboard automatically. Tell the user those steps when calling it. The token is never shown to the model.",
-  { wait_seconds: z.number().int().min(30).max(600).optional().describe("How long to wait for the user. Default 180") },
+  "Log in to Just Eat. Opens a separate Just Eat sign-in window; the user logs in there as normal and this tool picks the login up by itself, then closes the window. Tell the user a sign-in window has opened. The token is never shown to the model.",
+  { wait_seconds: z.number().int().min(30).max(600).optional().describe("How long to wait for the user. Default 300") },
   async (a) => {
-    const r = await autoLogin({ timeoutMs: (a.wait_seconds || 180) * 1000 });
-    if (r.ok && DEFAULT_POSTCODE && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(DEFAULT_POSTCODE);
-    return r.ok ? { loggedIn: true, message: r.message } : { loggedIn: false, message: r.message, consoleCommand: SNIPPET };
+    const r = await startLogin((a.wait_seconds || 300) * 1000);
+    return r.ok ? { loggedIn: true, message: r.message } : { loggedIn: false, message: r.message, consoleCommandFallback: SNIPPET };
   },
 );
-
 tool("auth_status",  "Whether the MCP is logged in to a Just Eat account, and whose.", {}, async () => {
-  if (!hasAuth()) return { loggedIn: false, howTo: "Run `npm run login` in the just-eat-mcp folder." };
+  if (!hasAuth()) return { loggedIn: false, howTo: "Call the login tool, or run `npm run login` in the just-eat-mcp folder." };
   try {
     const o = await je.account.orders({ pageSize: 1 });
     return { loggedIn: true, consumerId: o.consumerId };
@@ -428,6 +437,85 @@ tool("get_dietary_exclusions", "Your dietary/age exclusions (e.g. alcohol hidden
 
 tool("get_delivery_times", "Available delivery/collection time slots for a basket at checkout.", { basket_id: z.string() }, needAuth((a) => je.account.checkoutTimes(a.basket_id)));
 
+// ======================= Ordering (card) =======================
+const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
+
+tool(
+  "get_preferred_cards",
+  "Your preferred payment cards, in order of preference, from the local preferences file (label, brand, last 4 digits only).",
+  {},
+  () => ({ file: order.CARDS_FILE, cards: order.readPreferredCards() }),
+);
+
+tool(
+  "set_preferred_cards",
+  "Replace your preferred card list (first = most preferred). Store only a label, brand and the LAST 4 digits; never send full card numbers, expiry dates or CVVs. The card must also be saved on your Just Eat account.",
+  {
+    cards: z
+      .array(z.object({ label: z.string().optional().describe("e.g. 'Monzo'"), brand: z.string().optional().describe("e.g. 'Visa'"), last4: z.string().describe("Last 4 digits only") }))
+      .max(10),
+  },
+  (a) => ({ saved: order.savePreferredCards(a.cards), file: order.CARDS_FILE }),
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+);
+
+tool(
+  "prepare_order",
+  "Step 1 of ordering. Builds a Just Eat basket and picks the first of your preferred cards that's saved on your account. Pays nothing. Returns a summary and an order_ref: show the summary to the user and get a clear yes before place_order.",
+  {
+    restaurant,
+    postcode,
+    service: z.enum(["delivery", "collection"]).optional(),
+    items: z
+      .array(z.object({ item: z.string().describe("Item name or id from the menu"), size: z.string().optional(), quantity: z.number().int().min(1).max(20).optional(), notes: z.string().max(200).optional() }))
+      .min(1)
+      .max(30),
+  },
+  needAuth(async (a) => {
+    const p = pc(a.postcode);
+    const { slug } = await je.resolveRestaurant(a.restaurant, p);
+    return order.prepareOrder({ slug, postcode: p, service: a.service, items: a.items });
+  }),
+  WRITE,
+);
+
+async function userConfirms(summary) {
+  if (!server.server.getClientCapabilities()?.elicitation) return null; // client can't ask: fall back to the typed phrase
+  const lines = summary.items.map((i) => `  ${i.quantity} x ${i.name}`).join("\n");
+  const r = await server.server.elicitInput({
+    message: `Place this Just Eat order and pay now?\n\n${summary.restaurant} (${summary.service})\n${lines}\nTotal: £${summary.total}\nCard: ${summary.card}${summary.deliverTo && typeof summary.deliverTo === "string" ? `\nTo: ${summary.deliverTo}` : ""}`,
+    requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Yes, place the order and pay" } }, required: ["confirm"] },
+  });
+  return r.action === "accept" && r.content?.confirm === true;
+}
+
+tool(
+  "place_order",
+  "Step 2 of ordering: pays for a prepared order with the chosen card. ONLY call this after the user has seen the prepare_order summary and clearly said yes in this conversation. user_confirmation must be 'PAY <order_ref>'. The user is asked to confirm again before payment where the client supports it.",
+  { order_ref: z.string(), user_confirmation: z.string().describe("Exactly 'PAY <order_ref>', after the user said yes") },
+  needAuth(async (a) => {
+    const ref = a.order_ref.trim().toUpperCase();
+    if (a.user_confirmation.trim().toUpperCase() !== `PAY ${ref}`) throw new Error(`Not paid: user_confirmation must be "PAY ${ref}", given only after the user confirms.`);
+    const p = order.peekPending(ref);
+    if (!p) throw new Error("That order_ref is unknown or expired. Run prepare_order again.");
+    const yes = await userConfirms(p.summary);
+    if (yes === false) {
+      await order.cancelPending(ref);
+      return { placed: false, note: "You declined, so nothing was paid and the basket was removed." };
+    }
+    return { placed: true, ...(await order.placeOrder(ref)) };
+  }),
+  { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+);
+
+tool(
+  "cancel_prepared_order",
+  "Drop a prepared (unpaid) order and delete its basket.",
+  { order_ref: z.string() },
+  needAuth(async (a) => ({ cancelled: await order.cancelPending(a.order_ref.trim().toUpperCase()) })),
+  WRITE,
+);
+
 // Only Claude (Code / Desktop) and Codex may use this server; anything else is disconnected after the handshake.
 const ALLOWED_CLIENTS = /claude|codex/i;
 server.server.oninitialized = () => {
@@ -437,8 +525,10 @@ server.server.oninitialized = () => {
     server.close().finally(() => process.exit(1));
     return;
   }
+  // First start without a login: open the sign-in window by itself (set JUST_EAT_AUTO_LOGIN=0 to disable).
+  if (!hasAuth() && process.env.JUST_EAT_AUTO_LOGIN !== "0") startLogin(600_000);
   // Keep cash results warm in the background for the default postcode (silent; set JUST_EAT_AUTO_SCAN=0 to disable).
-  if (hasAuth() && DEFAULT_POSTCODE && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(DEFAULT_POSTCODE);
+  else if (hasAuth() && DEFAULT_POSTCODE && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(DEFAULT_POSTCODE);
 };
 
 await server.connect(new StdioServerTransport());

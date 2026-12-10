@@ -1,6 +1,6 @@
 # just-eat-mcp
 
-An MCP server for **Just Eat UK** (just-eat.co.uk). It has 44 tools that only read: it looks things up but never orders, pays or changes anything on your account. The one exception is the cash check, which creates a test basket and deletes it again.
+An MCP server for **Just Eat UK** (just-eat.co.uk). It has 49 tools. Most only look things up. Ordering is a separate two-step flow that pays with one of your preferred cards, and only after you confirm.
 
 It uses the same unofficial APIs the Just Eat website calls. They aren't documented and can change without notice. Use it for personal projects only.
 
@@ -60,22 +60,27 @@ tool_timeout_sec = 300
 JUST_EAT_POSTCODE = "SW1A 1AA"
 ```
 
-## Logging in (only needed for account tools)
+## Logging in (only needed for account tools and ordering)
 
-Tools that read restaurants, menus, reviews or what's open work without a login. The account tools need your login:
+Tools that read restaurants, menus, reviews or what's open work without a login.
+
+The first time the server starts without a login, it opens a separate Just Eat sign-in window (Brave, Chrome or Edge, using its own profile). Log in there as normal. The server picks the login up by itself, saves it and closes the window. You can also start it yourself with the `login` tool or:
 
 ```powershell
 npm run login
 ```
 
-Or just ask Claude or Codex to log you in: the MCP has a `login` tool that does the same thing.
+The token is saved to `.tokens.json` (git-ignored) and refreshed automatically, and the model never sees it. The sign-in window keeps its own profile in `.browser-profile/` (git-ignored), so it doesn't share or clash with the Just Eat login in your normal browser. Set `JUST_EAT_AUTO_LOGIN=0` to stop the window opening on start. If no Chromium browser is installed, it falls back to a one-line console command you paste on just-eat.co.uk.
 
-Either way, it opens just-eat.co.uk and puts a one-line console command on your clipboard. Press F12, open the Console, paste with Ctrl+V and press Enter. That copies your token, and the login picks it up from the clipboard by itself. You never paste the token anywhere, and Claude never sees it. The login then clears the token from your clipboard.
+> The token gives full access to your Just Eat account, so keep `.tokens.json` private.
 
-The server saves the token to `.tokens.json` (git-ignored) and refreshes access tokens on its own. If an account tool is used before you've logged in, it says to call `login`.
+## Ordering
 
-> The token gives full access to your Just Eat account, so keep `.tokens.json` private. Just Eat may rotate refresh tokens. If the MCP and your browser keep using the same login, one of them may get logged out. To avoid that, log in from a private window, copy the token, then close the window.
+1. **Save your preferred cards once:** ask for `set_preferred_cards`, e.g. "my preferred cards are Monzo Visa ending 1234, then Amex ending 9876". They're kept in `.preferred-cards.json` (git-ignored), in order of preference. Only a label, brand and the last 4 digits are stored: the tool refuses card numbers, expiry dates and CVVs. The cards must already be saved on your Just Eat account.
+2. **`prepare_order`** builds the basket and picks the first preferred card that's saved on your account. It pays nothing, and returns a summary (items, total, card, address) and an `order_ref`.
+3. **`place_order`** pays, but only after you confirm. The model must show you the summary and get a clear yes. Where the client supports it, the server also asks you directly in a confirmation prompt before paying. It stops if the total has changed since you confirmed, and each `order_ref` can only be paid once.
 
+Limits for now: items with required choices (e.g. pick a sauce) aren't supported, so add those in the app. If your bank asks for approval (3-D Secure), you get a link to approve it. Card payment uses Just Eat's unofficial checkout API, and has not yet been tested end-to-end with a real order.
 ## Tools
 
 **Finding food** (no login needed)
@@ -118,12 +123,14 @@ The server saves the token to `.tokens.json` (git-ignored) and refreshes access 
 | `auth_status`, `get_profile`, `get_saved_addresses` | Login status, profile, marketing preferences, addresses |
 | `get_order_history`, `get_order`, `get_spending_summary` | Orders, one order's details, total spent and favourite places |
 | `get_payment_methods` | Takeaway Pay, account credit, and the checkout payment options for your active basket (saved cards, wallets, PayPal, cash) |
-| `check_cash` | Whether one takeaway accepts cash. It creates a test basket with the cheapest item, reads Just Eat's `DisableCashPayment` flag, then deletes the basket. It never places an order |
+| `check_cash` | Whether one takeaway accepts cash (checked in the background, never places an order) |
 | `find_cash_takeaways` | Checks **every** place listed for a postcode the same way, then lists independents and chains, each split into cash, card-only and unknown. A full area (~400 places) takes a few minutes in the background; call it again to see progress. Results are saved in `.cash-cache.json` for 7 days. `skip_chains` makes it faster by skipping chains and supermarkets |
 | `get_account_credit`, `get_gift_card_redemptions` | Credit balance and history, redeemed gift cards |
 | `get_loyalty`, `get_stampcard`, `get_offer_notifications` | JET+, memberships, stamp cards, personal offers |
 | `get_baskets`, `get_basket`, `get_delivery_times` | Active basket and available checkout time slots |
 | `get_dietary_exclusions` | Account exclusions, for example alcohol |
+| `get_preferred_cards` / `set_preferred_cards` | Your preferred cards, stored locally (label, brand, last 4 only) |
+| `prepare_order` / `place_order` / `cancel_prepared_order` | Order and pay with your preferred card, after you confirm |
 
 Restaurants can be given by **slug** (`curryish-tandoori-and-grill-hull`), **id** (`288106`) or **name** (`Curryish`). An id or a name also needs a postcode.
 
