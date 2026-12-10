@@ -6,6 +6,7 @@
 import { execFile, spawn } from "node:child_process";
 import { adoptTokens, saveBrowserUser, refreshAccessToken, API, TOKEN_FILE } from "./client.js";
 import { launch, sleep } from "./browser.js";
+import { log } from "./debug.js";
 
 export const STORAGE_KEY = "oidc.user:https://auth.just-eat.co.uk:consumer_web_je";
 export const SNIPPET = `copy(JSON.parse(localStorage['${STORAGE_KEY}']).refresh_token)`;
@@ -16,6 +17,7 @@ export const READ_TOKEN_JS = `(() => { try { return JSON.parse(localStorage[${JS
 // ---------------- browser window ----------------
 async function browserLogin({ timeoutMs, onStatus }) {
   const b = await launch({ url: LOGIN_URL });
+  log("login", b ? `window opened (${b.exe})` : "no Chromium browser found; using clipboard fallback");
   if (!b) return null;
   // Drop any stale copy of the login first, so only a real, current website session is picked up.
   try {
@@ -39,6 +41,7 @@ async function browserLogin({ timeoutMs, onStatus }) {
             // Take the window's login as-is (spending its refresh token here would race the website,
             // which rotates it), check it with a read-only call, then close the window.
             const res = await fetch(`${API}/consumer/me/orders/uk?pageSize=1`, { headers: { Authorization: `Bearer ${user.access_token}`, "Accept-Tenant": "uk" } });
+            log("login", `found website login; check call -> ${res.status}`);
             if (!res.ok) throw Object.assign(new Error(String(res.status)), { status: res.status });
             adoptTokens(user);
             saveBrowserUser(user); // lets the cash-check window be signed in later
@@ -49,6 +52,7 @@ async function browserLogin({ timeoutMs, onStatus }) {
         }
       }
     }
+    log("login", b.exited ? "window closed before login" : "timed out");
     return { ok: false, message: b.exited ? "The sign-in window was closed before you logged in." : "Timed out waiting for you to log in." };
   } finally {
     b.close();

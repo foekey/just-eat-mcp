@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as je from "./justeat.js";
 import { openChecker } from "./sitecash.js";
+import { log } from "./debug.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CACHE_FILE = process.env.JUST_EAT_CASH_CACHE || path.join(ROOT, ".cash-cache.json");
@@ -110,6 +111,7 @@ async function run(job) {
     return;
   }
   const loc = await je.locationFor(job.postcode);
+  log("scan", `start ${job.area}: ${queue.length} to check, ${job.targets.length} targets`);
   const checker = await openChecker();
   let limited = 0;
   try {
@@ -123,6 +125,7 @@ async function run(job) {
         job.done.add(t.slug);
         limited = 0;
       } catch (e) {
+        log("scan", `${t.slug} error ${e.status ?? "-"}: ${e.message}`);
         if (e.status === 429 || e.status === 503) {
           queue.unshift(t);
           if (++limited > 6) {
@@ -147,6 +150,7 @@ async function run(job) {
   }
   job.tookSeconds = Math.round((Date.now() - t0) / 1000);
   job.running = false;
+  log("scan", `end ${job.area}: ${job.done.size}/${job.targets.length} in ${job.tookSeconds}s ${job.stopReason || ""}`);
 }
 /**
  * Start (or check on) a scan of a postcode. Waits up to waitSeconds, then returns
@@ -189,6 +193,7 @@ export async function scanArea({ postcode, openNowOnly = false, skipChains = tru
     };
     jobs.set(key, job);
     job.promise = run(job).catch((e) => {
+      log("scan", `stopped: ${e.message} (status ${e.status ?? "-"})`);
       job.running = false;
       job.stopReason = `stopped: ${e.message}`;
     });

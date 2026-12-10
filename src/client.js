@@ -1,6 +1,7 @@
 // HTTP client for the Just Eat UK APIs used by just-eat.co.uk, with token refresh.
 import fs from "node:fs";
 import path from "node:path";
+import { log } from "./debug.js";
 import { fileURLToPath } from "node:url";
 
 export const TENANT = "uk";
@@ -77,6 +78,7 @@ export async function refreshAccessToken(candidate) {
     body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: CLIENT_ID }),
   });
   const body = await res.json().catch(() => ({}));
+  log("auth", `token refresh -> ${res.status}${candidate ? " (new login)" : ""}`);
   if (!res.ok || !body.access_token)
     throw new JustEatError(
       `Token refresh failed (${res.status} ${body.error || ""}). Your refresh token has probably expired or been used elsewhere; grab a new one (README: Logging in).`,
@@ -116,6 +118,7 @@ export const browserUser = () => loadTokens().browserUser || null;
 /** Adopts tokens the check browser refreshed (refresh tokens rotate, so the newest one must be kept). */
 export function adoptTokens({ access_token, refresh_token, expires_at }) {
   if (!refresh_token) return;
+  log("auth", `adopted login from browser (changed=${refresh_token !== loadTokens().refresh_token})`);
   tokens = { ...loadTokens(), access_token, refresh_token, expires_at: expires_at ? expires_at * 1000 : 0 };
   saveTokens(tokens);
 }
@@ -167,6 +170,7 @@ export async function request(url, { auth = false, method = "GET", body, query, 
   } catch {
     data = text;
   }
+  if (!res.ok) log("http", `${method} ${u.pathname} -> ${res.status}`, typeof text === "string" ? text.slice(0, 200) : undefined);
   if (!res.ok) {
     const detail =
       typeof data === "object" && data

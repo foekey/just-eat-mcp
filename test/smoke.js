@@ -54,6 +54,7 @@ await call("contact_support", {});
 const auth = await call("auth_status", {});
 
 if (auth?.loggedIn) {
+  await call("debug_info", { lines: 20 });
   for (const n of ["get_profile", "get_saved_addresses", "get_order_history", "get_spending_summary", "get_baskets", "get_payment_methods", "get_account_credit", "get_loyalty"]) await call(n, {});
   if (process.env.SMOKE_CASH) await call("check_cash", { restaurant: slug, postcode: PC });
   // Full scan of places open now (results saved to .cash-cache.json).

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch, sleep } from "./browser.js";
+import { log } from "./debug.js";
 import { STORAGE_KEY } from "./autologin.js";
 
 const A = { auth: true };
@@ -38,6 +39,7 @@ async function cleanUp(id, zip) {
       await sleep(3000 * (i + 1));
     }
   }
+  log("cash", `could not empty test basket ${id}; will retry next scan`);
   writePending([...readPending().filter((p) => p.id !== id), { id, zip }]);
 }
 
@@ -141,6 +143,7 @@ async function openCheckerLocked() {
   const user = browserUser();
   if (!user) throw Object.assign(new Error("The cash check needs one sign-in through the login tool first (it opens a Just Eat window to log in)."), { status: 401 });
   const b = await launch({ url: `${SITE}/`, offscreen: true });
+  log("cash", b ? `check window opened (${b.exe})` : "no browser found");
   if (!b) throw new Error("The cash check needs Brave, Chrome or Edge installed.");
   const page = await b.firstPage();
   let ok = false;
@@ -148,7 +151,10 @@ async function openCheckerLocked() {
     for (let i = 0; i < 40 && !(await page.eval("document.readyState === 'complete' && location.host.includes('just-eat')").catch(() => false)); i++) await sleep(250);
     const t = await currentTokens();
     const u = { ...user, access_token: t.access_token, refresh_token: t.refresh_token, expires_at: Math.floor(t.expires_at / 1000) };
+    const home = await page.eval("location.href + ' | ' + document.title").catch((e) => "eval failed: " + e.message);
+    log("cash", `home page: ${home}`);
     await page.eval(`localStorage[${JSON.stringify(STORAGE_KEY)}] = ${JSON.stringify(JSON.stringify(u))}; true`);
+    log("cash", `login handed to window (token valid ${Math.round((t.expires_at - Date.now()) / 60000)} min)`);
     ok = true;
   } finally {
     if (!ok) b.close();
@@ -184,8 +190,13 @@ async function openCheckerLocked() {
         await sleep(300);
         r = await page.eval(READ_OPTIONS).catch(() => null);
       }
+      if (r?.login || !r) {
+        const where = await page.eval("location.pathname + ' | ' + document.title + ' | ' + document.body.innerText.slice(0, 160).replace(/\\s+/g, ' ')").catch((e) => "eval failed: " + e.message);
+        log("cash", `${slug}: no payment list (${r?.login ? "login page" : "timeout"}) at ${where}`);
+      }
       if (r?.login) throw Object.assign(new Error("The check browser got logged out. Call the `login` tool, then try again."), { status: 401 });
       if (!r) return { restaurant, acceptsCash: null, note: "checkout page didn't load its payment options" };
+      log("cash", `${slug}: ${r.types.includes("cash") ? "CASH" : "no cash"} [${r.types.join(",")}] qty ${quantity}`);
       return { restaurant, acceptsCash: r.types.includes("cash"), paymentMethods: r.types };
     } finally {
       if (id) await cleanUp(id, loc.postcode);
@@ -197,6 +208,7 @@ async function openCheckerLocked() {
     const u = await page.eval(`(() => { try { return JSON.parse(localStorage[${JSON.stringify(STORAGE_KEY)}]) } catch { return null } })()`).catch(() => null);
     page.close();
     b.close();
+    log("cash", `check window closed; browser login ${u?.refresh_token ? "present" : "missing"}`);
     if (u?.refresh_token) adoptTokens(u);
     dropLock();
   };

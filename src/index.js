@@ -10,6 +10,10 @@ import { scanArea, checkOne, autoScan } from "./cashscan.js";
 import { autoLogin, SNIPPET } from "./autologin.js";
 import * as order from "./order.js";
 import { checkForUpdate, applyUpdate, lastCheck } from "./update.js";
+import { STAMP, VERSION, COMMIT, log, tail, LOG_FILE } from "./debug.js";
+import { findBrowser, PROFILE_DIR } from "./browser.js";
+import fs from "node:fs";
+import path from "node:path";
 
 // One sign-in window at a time, shared by first-start login and the login tool.
 let loginJob = null;
@@ -41,10 +45,11 @@ const defaultPostcode = () => accountPostcode || ENV_POSTCODE;
 function startAutoScan() {
   if (hasAuth() && defaultPostcode() && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(defaultPostcode());
 }
-const server = new McpServer({ name: "just-eat", version: "1.1.0" });
+const server = new McpServer({ name: "just-eat", version: VERSION });
 
-const ok = (data) => ({ content: [{ type: "text", text: JSON.stringify(data, null, 1) }] });
-const fail = (e) => ({ isError: true, content: [{ type: "text", text: e?.message || String(e) }] });
+// Every reply carries the version, so it's obvious which build produced it.
+const ok = (data) => ({ content: [{ type: "text", text: JSON.stringify(data, null, 1) }, { type: "text", text: STAMP }] });
+const fail = (e) => ({ isError: true, content: [{ type: "text", text: `${e?.message || String(e)}\n\n${STAMP}` }] });
 const pc = (p) => {
   const v = p || defaultPostcode();
   if (!v) throw new Error("A postcode is needed. Ask the user for theirs, or log in (the account's saved delivery address is used automatically).");
@@ -53,10 +58,15 @@ const pc = (p) => {
 
 function tool(name, description, shape, fn, annotations = { readOnlyHint: true, openWorldHint: true }) {
   server.registerTool(name, { description, inputSchema: shape, annotations }, async (args) => {
+    const t0 = Date.now();
+    log("tool", `${name} start`, args && Object.keys(args).length ? args : undefined);
     try {
       await Promise.race([postcodeReady, new Promise((r) => setTimeout(r, 5000))]);
-      return ok(await fn(args || {}));
+      const out = ok(await fn(args || {}));
+      log("tool", `${name} ok ${Date.now() - t0}ms`);
+      return out;
     } catch (e) {
+      log("tool", `${name} FAILED ${Date.now() - t0}ms: ${e?.message} (status ${e?.status ?? "-"})`);
       return fail(e);
     }
   });
@@ -339,6 +349,42 @@ tool("auth_status",  "Whether the MCP is logged in to a Just Eat account, and wh
 });
 
 tool(
+  "debug_info",
+  "Diagnostics for troubleshooting: version, Node, OS, browser found, login state (no tokens), default postcode, cash cache size, and the last lines of the debug log. Use when something fails and share the output with whoever maintains the MCP.",
+  { lines: z.number().int().min(10).max(400).optional().describe("Log lines to return. Default 120") },
+  async (a) => {
+    const tokFile = path.join(PROFILE_DIR, "..", ".tokens.json");
+    let tok = {};
+    try {
+      tok = JSON.parse(fs.readFileSync(tokFile, "utf8"));
+    } catch {}
+    let cache = 0;
+    try {
+      cache = Object.keys(JSON.parse(fs.readFileSync(path.join(PROFILE_DIR, "..", ".cash-cache.json"), "utf8"))).length;
+    } catch {}
+    return {
+      version: STAMP,
+      node: process.version,
+      os: `${process.platform} ${process.arch}`,
+      client: server.server.getClientVersion() || null,
+      browser: findBrowser() || "none found (cash check needs Brave, Chrome or Edge)",
+      browserProfileExists: fs.existsSync(PROFILE_DIR),
+      login: {
+        mcpLoggedIn: hasAuth(),
+        accessTokenExpiresInMin: tok.expires_at ? Math.round((tok.expires_at - Date.now()) / 60000) : null,
+        checkBrowserLoginSaved: Boolean(tok.browserUser),
+      },
+      defaultPostcode: defaultPostcode() || null,
+      postcodeSource: accountPostcode ? "account address" : ENV_POSTCODE ? "JUST_EAT_POSTCODE" : "none",
+      cashCacheEntries: cache,
+      update: lastCheck,
+      logFile: LOG_FILE,
+      log: tail(a.lines || 120),
+    };
+  },
+);
+
+tool(
   "update",
   "Check GitHub for a newer version of this MCP and install it. With apply=false (default) it only checks. After installing, tell the user to restart Claude/Codex.",
   { apply: z.boolean().optional().describe("Install the update (default: just check)") },
@@ -547,10 +593,13 @@ tool(
   WRITE,
 );
 
+log("server", `start ${STAMP} node ${process.version} ${process.platform}`);
+
 // Only Claude (Code / Desktop) and Codex may use this server; anything else is disconnected after the handshake.
 const ALLOWED_CLIENTS = /claude|codex/i;
 server.server.oninitialized = () => {
   const client = server.server.getClientVersion()?.name || "";
+  log("server", `client ${client} ${server.server.getClientVersion()?.version || ""}; loggedIn=${hasAuth()}`);
   if (!ALLOWED_CLIENTS.test(client)) {
     process.stderr.write(`just-eat-mcp only works with Claude and Codex (client was "${client || "unknown"}").\n`);
     server.close().finally(() => process.exit(1));

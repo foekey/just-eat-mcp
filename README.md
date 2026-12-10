@@ -58,6 +58,10 @@ startup_timeout_sec = 30
 tool_timeout_sec = 300
 ```
 
+## Troubleshooting
+
+Every reply ends with the version, e.g. `just-eat-mcp v1.2.0 (3c78088)`. If something fails, ask Claude or Codex to run `debug_info` and send the output to whoever maintains your copy. It shows the version, browser, login state (never tokens) and the last lines of `.debug.log`.
+
 ## Updating
 
 Ask Claude or Codex to "update the Just Eat MCP" (the `update` tool), or run:

@@ -3,6 +3,7 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { log } from "./debug.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const run = (cmd, args, timeout = 120_000) =>
@@ -24,6 +25,7 @@ export async function checkForUpdate() {
   } catch (e) {
     lastCheck = { current: null, latest: null, updateAvailable: false, note: `Can't check for updates (${e.message}). Updates need an install made with git clone.` };
   }
+  log("update", `check: current ${lastCheck.current} latest ${lastCheck.latest}${lastCheck.note ? " " + lastCheck.note : ""}`);
   return lastCheck;
 }
 
@@ -34,6 +36,7 @@ export async function applyUpdate() {
   if (!before.updateAvailable) return { updated: false, message: "Already up to date.", version: before.current };
   const dirty = await run("git", ["status", "--porcelain", "--untracked-files=no"], 10_000);
   if (dirty) return { updated: false, message: "This install has local code changes, so it wasn't updated. Commit or undo them, then update again.", changedFiles: dirty.split("\n").slice(0, 10) };
+  log("update", `pulling ${before.current} -> ${before.latest}`);
   await run("git", ["pull", "--ff-only"]);
   await run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], 300_000);
   const after = await checkForUpdate();
