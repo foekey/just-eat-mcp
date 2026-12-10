@@ -103,7 +103,40 @@ const READ_OPTIONS = `(() => {
  * The MCP's login is handed to the window first and taken back afterwards: Just Eat rotates
  * refresh tokens, so only one of them may hold the live token at a time.
  */
+// Only one cash-check window per computer: Brave allows a profile to be used by one process,
+// and two MCP servers (e.g. Claude Code and Codex) would otherwise fight over it.
+const LOCK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".browser-profile.lock");
+function takeLock() {
+  try {
+    const pid = Number(fs.readFileSync(LOCK, "utf8"));
+    if (pid && pid !== process.pid) {
+      try {
+        process.kill(pid, 0); // still running?
+        return false;
+      } catch {}
+    }
+  } catch {}
+  fs.writeFileSync(LOCK, String(process.pid));
+  return true;
+}
+const dropLock = () => {
+  try {
+    if (Number(fs.readFileSync(LOCK, "utf8")) === process.pid) fs.rmSync(LOCK, { force: true });
+  } catch {}
+};
+
 export async function openChecker() {
+  if (!takeLock())
+    throw Object.assign(new Error("Another cash scan is already running on this computer (another Claude or Codex window). Its results are shared, so ask again in a few minutes."), { status: 409 });
+  try {
+    return await openCheckerLocked();
+  } catch (e) {
+    dropLock();
+    throw e;
+  }
+}
+
+async function openCheckerLocked() {
   await cleanUpLeftovers().catch(() => {});
   const user = browserUser();
   if (!user) throw Object.assign(new Error("The cash check needs one sign-in through the login tool first (it opens a Just Eat window to log in)."), { status: 401 });
@@ -165,6 +198,7 @@ export async function openChecker() {
     page.close();
     b.close();
     if (u?.refresh_token) adoptTokens(u);
+    dropLock();
   };
   return { check, close };
 }

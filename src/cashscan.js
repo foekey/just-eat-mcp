@@ -31,6 +31,12 @@ function save(now = false) {
   const write = () => {
     saveTimer = null;
     try {
+      // Merge with what other MCP servers on this computer saved meanwhile, keeping the newest answer.
+      let disk = {};
+      try {
+        disk = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8"));
+      } catch {}
+      for (const [k, v] of Object.entries(disk)) if (!store[k] || (v.checkedAt || 0) > (store[k].checkedAt || 0)) store[k] = v;
       fs.writeFileSync(CACHE_FILE, JSON.stringify(store));
     } catch {}
   };
@@ -126,7 +132,7 @@ async function run(job) {
             const ra = Number(e.retryAfter) * 1000;
             await sleep(ra > 0 ? ra : 20_000 * limited);
           }
-        } else if (e.status === 401) {
+        } else if (e.status === 401 || e.status === 409) {
           job.running = false;
           job.stopReason = `stopped: ${e.message}`;
         } else {

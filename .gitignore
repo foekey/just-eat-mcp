@@ -5,3 +5,4 @@ node_modules/
 .preferred-cards.json
 .browser-profile/
 .test-baskets.json
+.browser-profile.lock
