@@ -162,6 +162,9 @@ function pickChoices(det, v, wanted, itemName) {
 }
 const pending = new Map();
 
+// The payments endpoint wants to know which app is paying; these are what the website sends.
+const APP_HEADERS = { "x-jet-application-id": "16", "x-jet-application-version": "1.0.0" };
+
 function moneyOf(obj, keys) {
   for (const k of keys) {
     const v = k.split(".").reduce((o, p) => o?.[p], obj);
@@ -186,6 +189,10 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
     restaurantSeoName: slug,
     serviceType: service,
     consents: [],
+  }).catch((e) => {
+    if (/RestaurantDoesNotDeliverToLocation/.test(JSON.stringify(e.body ?? e.message)))
+      throw new JustEatError(`This restaurant doesn't deliver to ${String(loc.postcode).toUpperCase().replace(/\s+/g, "").replace(/^(.+)(\d[A-Z]{2})$/, "$1 $2")}. Pick a place near that address, or choose collection.`, 400);
+    throw e;
   });
   const basketId = basket?.BasketId;
   if (!basketId) throw new JustEatError("Just Eat didn't create a basket.", 502);
@@ -268,7 +275,8 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
     if (cashError) problems.push(`Can't pay cash here: ${cashError}`);
   } else if (!preferred.length) problems.push("No preferred cards saved yet. Use set_preferred_cards first, or pay cash on delivery (pay_with: cash).");
   else if (!pick) problems.push(`None of your preferred cards is saved on your Just Eat account (saved: ${saved.map((s) => `${s.brand || "card"} ${s.last4}`).join(", ") || "none found"}). Add the card in the Just Eat app, or update set_preferred_cards.`);
-  if (issues.length) problems.push(`Just Eat reports checkout issues: ${JSON.stringify(issues).slice(0, 400)}`);
+  const issueText = { FULFILMENT_TIME_UNAVAILABLE: "the restaurant isn't taking orders right now (closed or not delivering at the moment)" };
+  if (issues.length) problems.push(`Just Eat reports checkout issues: ${issues.map((i) => issueText[i.code] || i.code || JSON.stringify(i)).join("; ").slice(0, 400)}`);
   if (total == null) problems.push("Couldn't read the order total, so it won't be paid automatically.");
 
   if (problems.length) {
@@ -318,7 +326,7 @@ export async function placeOrder(ref) {
   const method = { type: raw.type && raw.type.toLowerCase() !== "cash" ? raw.type : "card", additionalData: { ...raw } };
   await request(`${API}/checkout/${TENANT}/${p.basketId}`, { ...A, method: "PATCH", body: [{ op: "add", path: "/payment", value: { methods: [method] } }] });
   const res = await request(`${API}/checkout/${TENANT}/${p.basketId}/payments`, {
-    ...A,
+    ...A, headers: APP_HEADERS,
     method: "POST",
     body: { currency: "GBP", total: Math.round(p.total * 100), methods: [method] },
   });
@@ -343,7 +351,7 @@ async function placeCashOrder(p) {
   if (co?.issues?.length) throw new JustEatError(`Just Eat reports checkout issues, so nothing was ordered: ${JSON.stringify(co.issues).slice(0, 300)}`, 409);
   const paysWith = Math.max(p.paysWith || 0, pence);
   const res = await request(`${API}/checkout/${TENANT}/${p.basketId}/payments`, {
-    ...A,
+    ...A, headers: APP_HEADERS,
     method: "POST",
     body: {
       currency: "GBP",

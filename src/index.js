@@ -450,8 +450,13 @@ tool(
       saveLocation({ source: "saved", addressId: saved.addressId, postcode: saved.postcode, label: saved.label, lines: saved.lines });
       return { usingNow: saved.postcode, address: saved.label, from: "saved address" };
     }
-    if (!/^[A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2}$/.test(q))
+    if (!/^[A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2}$/.test(q)) {
+      // A full address that isn't saved (e.g. with a flat number): don't fall back to a saved
+      // address with the same postcode, or the flat/house line gets lost.
+      if (/[A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2}/.test(q))
+        throw new Error(`"${q}" isn't one of the saved addresses. To deliver there, call use_address again with line1 (house number and street), line2 (flat, e.g. "Flat 2"), city and postcode as separate fields. Don't use just the postcode: that picks a saved address and drops the flat.`);
       throw new Error(`"${q}" doesn't match a saved address or look like a full UK postcode. Use get_saved_addresses to see the saved ones.`);
+    }
     await je.locationFor(q); // checks Just Eat knows the postcode
     const nice = q.replace(/\s+/g, "").toUpperCase().replace(/^(.+)(\d[A-Z]{2})$/, "$1 $2");
     const area = await je.discovery(q).then((d) => `${d.metaData?.area || ""} (${d.metaData?.district || ""})`).catch(() => "");
