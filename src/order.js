@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { API, MENU_CDN, TENANT, request, JustEatError } from "./client.js";
 import { account, locationFor } from "./justeat.js";
+import { emptyBasket } from "./sitecash.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const CARDS_FILE = process.env.JUST_EAT_CARDS_FILE || path.join(ROOT, ".preferred-cards.json");
@@ -151,12 +152,12 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
   if (total == null) problems.push("Couldn't read the order total, so it won't be paid automatically.");
 
   if (problems.length) {
-    await account.deleteBasket(basketId).catch(() => {});
+    await emptyBasket(basketId, loc.postcode).catch(() => {});
     return { ready: false, summary, problems };
   }
 
   const ref = crypto.randomBytes(4).toString("hex").toUpperCase();
-  pending.set(ref, { basketId, total, card: pick.card, summary, expires: Date.now() + PENDING_MS });
+  pending.set(ref, { basketId, zip: loc.postcode, total, card: pick.card, summary, expires: Date.now() + PENDING_MS });
   return {
     ready: true,
     order_ref: ref,
@@ -174,7 +175,7 @@ export async function cancelPending(ref) {
   const p = pending.get(ref);
   pending.delete(ref);
   if (!p) return false;
-  await account.deleteBasket(p.basketId).catch(() => {});
+  await emptyBasket(p.basketId, p.zip).catch(() => {});
   return true;
 }
 

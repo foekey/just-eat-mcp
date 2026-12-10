@@ -3,90 +3,34 @@
 // login from that window by itself, saves it and closes the window. The token is never shown
 // to the model. If no Chromium browser (Brave, Chrome, Edge) is installed, it falls back to the
 // clipboard method: run a one-line console snippet on just-eat.co.uk.
-import fs from "node:fs";
-import net from "node:net";
-import path from "node:path";
 import { execFile, spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { refreshAccessToken, TOKEN_FILE } from "./client.js";
+import { refreshAccessToken, saveBrowserUser, TOKEN_FILE } from "./client.js";
+import { launch, sleep } from "./browser.js";
 
-const STORAGE_KEY = "oidc.user:https://auth.just-eat.co.uk:consumer_web_je";
+export const STORAGE_KEY = "oidc.user:https://auth.just-eat.co.uk:consumer_web_je";
 export const SNIPPET = `copy(JSON.parse(localStorage['${STORAGE_KEY}']).refresh_token)`;
 const LOGIN_URL = "https://www.just-eat.co.uk/account/login";
 const TOKEN_RE = /^[A-Za-z0-9_-]{30,200}$/;
-const PROFILE_DIR = process.env.JUST_EAT_BROWSER_PROFILE || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".browser-profile");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const READ_TOKEN_JS = `(() => { try { return JSON.parse(localStorage[${JSON.stringify("oidc.user:https://auth.just-eat.co.uk:consumer_web_je")}]).refresh_token || null } catch { return null } })()`;
 
-// ---------------- browser window (Chrome DevTools Protocol, no extra packages) ----------------
-function findBrowser() {
-  if (process.env.JUST_EAT_BROWSER) return process.env.JUST_EAT_BROWSER;
-  const W = (p) => [process.env.LOCALAPPDATA, process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"]].filter(Boolean).map((b) => path.join(b, p));
-  const c =
-    process.platform === "win32"
-      ? [...W("BraveSoftware\\Brave-Browser\\Application\\brave.exe"), ...W("Google\\Chrome\\Application\\chrome.exe"), ...W("Microsoft\\Edge\\Application\\msedge.exe")]
-      : process.platform === "darwin"
-        ? ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
-        : ["/usr/bin/brave-browser", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge"];
-  return c.find((p) => fs.existsSync(p)) || null;
-}
-
-const freePort = () =>
-  new Promise((resolve, reject) => {
-    const s = net.createServer().listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-    s.on("error", reject);
-  });
-
-/** Evaluates an expression in the page via CDP; resolves the value or null. */
-async function evaluate(wsUrl, expression) {
-  return new Promise((resolve) => {
-    let done = false;
-    const ws = new WebSocket(wsUrl);
-    const finish = (v) => {
-      if (done) return;
-      done = true;
-      try { ws.close(); } catch {}
-      resolve(v);
-    };
-    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
-    ws.onmessage = (m) => {
-      const d = JSON.parse(m.data);
-      if (d.id === 1) finish(d.result?.result?.value ?? null);
-    };
-    ws.onerror = () => finish(null);
-    setTimeout(() => finish(null), 4000);
-  });
-}
-
+// ---------------- browser window ----------------
 async function browserLogin({ timeoutMs, onStatus }) {
-  const exe = findBrowser();
-  if (!exe) return null;
-  const port = await freePort();
-  fs.mkdirSync(PROFILE_DIR, { recursive: true });
-  const proc = spawn(exe, [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${PROFILE_DIR}`, "--no-first-run", "--no-default-browser-check", "--new-window", LOGIN_URL], {
-    stdio: "ignore",
-    detached: false,
-  });
-  onStatus(`Opened a Just Eat sign-in window (${path.basename(exe)}). Log in there as normal.`);
+  const b = await launch({ url: LOGIN_URL });
+  if (!b) return null;
+  onStatus(`Opened a Just Eat sign-in window (${b.exe.split(/[\\/]/).pop()}). Log in there as normal.`);
   const end = Date.now() + timeoutMs;
-  let closed = false;
-  proc.on("exit", () => (closed = true));
   try {
-    while (Date.now() < end && !closed) {
+    while (Date.now() < end && !b.exited) {
       await sleep(1500);
-      let pages;
-      try {
-        pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page" && /just-eat\.co\.uk/.test(t.url));
-      } catch {
-        continue;
-      }
-      for (const p of pages) {
-        const tok = await evaluate(p.webSocketDebuggerUrl, `(() => { try { return JSON.parse(localStorage[${JSON.stringify(STORAGE_KEY)}]).refresh_token || null } catch { return null } })()`);
+      for (const t of (await b.targets()).filter((t) => /just-eat\.co\.uk/.test(t.url))) {
+        const p = b.page(t);
+        const user = await p.eval(`(() => { try { return JSON.parse(localStorage[${JSON.stringify(STORAGE_KEY)}]) } catch { return null } })()`).catch(() => null);
+        const tok = user?.refresh_token;
+        p.close();
         if (tok && TOKEN_RE.test(tok)) {
           try {
             await refreshAccessToken(tok); // saves only if Just Eat accepts it
+            saveBrowserUser(user); // lets the cash-check browser be signed in later
             return { ok: true, message: `Logged in to Just Eat. Tokens saved to ${TOKEN_FILE}.` };
           } catch (e) {
             onStatus(`Login not usable yet (${e.status || e.message}). Still waiting...`);
@@ -94,12 +38,11 @@ async function browserLogin({ timeoutMs, onStatus }) {
         }
       }
     }
-    return { ok: false, message: closed ? "The sign-in window was closed before you logged in." : "Timed out waiting for you to log in." };
+    return { ok: false, message: b.exited ? "The sign-in window was closed before you logged in." : "Timed out waiting for you to log in." };
   } finally {
-    if (!closed) try { proc.kill(); } catch {}
+    b.close();
   }
 }
-
 // ---------------- clipboard fallback ----------------
 const run = (cmd, args, input) =>
   new Promise((resolve) => {

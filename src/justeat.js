@@ -439,8 +439,6 @@ export const account = {
   credit: () => request(`${API}/applications/consumer/me/accountcredit/${TENANT}/history`, A),
   takeawayPay: () => request(`${API}/consumers/${TENANT}/me/takeawaypay`, A),
   marketing: () => request(`${API}/consumers/${TENANT}/me/communication-preferences/marketing`, A),
-  exclusions: () => request(`${API}/consumers/${TENANT}/me/exclusions`, A),
-  giftcards: () => request(`${API}/consumers/${TENANT}/me/giftcard-redemptions`, A),
   memberships: () => request(`${REST}/consumers/${TENANT}/memberships`, A),
   jetPlus: () => request(`${REST}/applications/jetplushub/${TENANT}/me/memberships/current`, A),
   loyaltyState: () => request(`${REST}/applications/loyalty/${TENANT}/state`, A),
@@ -453,58 +451,4 @@ export const account = {
   checkoutOptions: (basketId) => request(`${API}/checkout/${TENANT}/${basketId}/options`, A),
   wallet: () => request(`${REST}/consumers/${TENANT}/wallet`, A),
   createBasket: (body) => request(`${API}/basket`, { ...A, method: "POST", body }),
-  deleteBasket: (id) => request(`${API}/basket/${id}`, { ...A, method: "DELETE" }),
 };
-
-// ---------------- cash check (basket probe; never places an order) ----------------
-// Creating a basket returns ...PaymentDirectives.DisableCashPayment. We add the
-// cheapest item that needs no choices, read that flag, then delete the basket.
-// Menu files are fetched uncached here so a full-area scan doesn't hold ~250 menus in memory.
-const raw = (url) => request(url);
-
-function pickProbeItem(m, it, det, serviceType) {
-  const menu = (m.Menus || []).find((x) => x.ServiceTypes?.includes(serviceType)) || m.Menus?.[0];
-  if (!menu) return {};
-  const inMenu = new Set(menu.Categories.flatMap((c) => c.ItemIds));
-  const minOf = det ? new Map((det.ModifierGroups || []).map((g) => [g.Id, g.MinChoices || 0])) : null;
-  const ok = (v) =>
-    !v.DealOnly &&
-    v.MenuGroupIds?.includes(menu.MenuGroupId) &&
-    (!(v.ModifierGroupsIds || []).length || (minOf && v.ModifierGroupsIds.every((g) => minOf.get(g) === 0)));
-  const v = it.Items.filter((i) => inMenu.has(i.Id))
-    .flatMap((i) => i.Variations || [])
-    .filter(ok)
-    .sort((a, b) => a.BasePrice - b.BasePrice)[0];
-  return { menu, v };
-}
-
-/** Returns { acceptsCash, restaurant, note?, cleanup: Promise<basketId|null> } - cleanup resolves to a leftover id if delete failed. */
-export async function probeCash(slug, loc, serviceType = "delivery") {
-  slug = slug.toLowerCase();
-  const [m, it] = await Promise.all([raw(`${MENU_CDN}/${slug}_${TENANT}_manifest.json`), raw(`${MENU_CDN}/${slug}_${TENANT}_items.json`)]);
-  let { menu, v } = pickProbeItem(m, it, null, serviceType);
-  if (menu && !v) ({ menu, v } = pickProbeItem(m, it, await raw(`${MENU_CDN}/${slug}_${TENANT}_itemDetails.json`).catch(() => null), serviceType));
-  const restaurant = m.RestaurantInfo?.Name;
-  if (!v) return { restaurant, acceptsCash: null, note: menu ? "no item without required choices" : "no menu", cleanup: Promise.resolve(null) };
-
-  const b = await account.createBasket({
-    deals: [],
-    products: [{ date: new Date().toISOString(), productId: v.Id, quantity: 1, customerNotes: "", modifierGroups: [], dealGroups: [] }],
-    orderDetails: { location: { zipCode: loc.postcode, geoLocation: { latitude: loc.lat, longitude: loc.lng } } },
-    menuGroupId: menu.MenuGroupId,
-    restaurantSeoName: slug,
-    serviceType,
-    consents: [],
-  });
-  const id = b?.BasketId;
-  const cleanup = id ? account.deleteBasket(id).then(() => null, () => id) : Promise.resolve(null);
-  const f = JSON.stringify(b ?? {}).match(/"DisableCashPayment":(true|false)/);
-  return { restaurant, acceptsCash: f ? f[1] === "false" : null, ...(f ? {} : { note: "no cash flag in basket" }), cleanup };
-}
-
-export async function checkCash(slug, postcode, serviceType = "delivery") {
-  const r = await probeCash(slug, await locationFor(postcode), serviceType);
-  const leftover = await r.cleanup;
-  const { cleanup, ...rest } = r;
-  return { slug: slug.toLowerCase(), ...rest, testBasketDeleted: !leftover, ...(leftover ? { leftoverBasketId: leftover } : {}) };
-}

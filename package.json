@@ -1,12 +1,13 @@
-﻿{
+{
     "name":  "just-eat-mcp",
-    "version":  "1.0.0",
-    "description":  "MCP server for Just Eat UK: restaurants, menus, reviews, what\u0027s open, orders, payment methods",
+    "version":  "1.1.0",
+    "description":  "Just Eat UK MCP server for Claude and Codex: restaurants, menus, what\u0027s open, cash checks, card ordering",
     "main":  "src/index.js",
     "scripts":  {
                     "test":  "node test/smoke.js",
                     "login":  "node src/login.js",
-                    "start":  "node src/index.js"
+                    "start":  "node src/index.js",
+                    "update":  "node src/update-cli.js"
                 },
     "keywords":  [
 

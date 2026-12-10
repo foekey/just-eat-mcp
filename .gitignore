@@ -4,3 +4,4 @@ node_modules/
 .cash-cache.json
 .preferred-cards.json
 .browser-profile/
+.test-baskets.json

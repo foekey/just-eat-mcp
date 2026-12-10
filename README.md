@@ -1,6 +1,6 @@
 # just-eat-mcp
 
-An MCP server for **Just Eat UK** (just-eat.co.uk). It has 49 tools. Most only look things up. Ordering is a separate two-step flow that pays with one of your preferred cards, and only after you confirm.
+An MCP server for **Just Eat UK** (just-eat.co.uk). It has 48 tools. Most only look things up. Ordering is a separate two-step flow that pays with one of your preferred cards, and only after you confirm.
 
 It uses the same unofficial APIs the Just Eat website calls. They aren't documented and can change without notice. Use it for personal projects only.
 
@@ -17,12 +17,14 @@ npm install
 npm test            # calls every public tool against the live API
 ```
 
-In the commands below, replace `<path>` with the full path to `just-eat-mcp`. `JUST_EAT_POSTCODE` is optional: it's the default postcode for any tool that needs one.
+In the commands below, replace `<path>` with the full path to `just-eat-mcp`.
+
+**Postcode:** once you're logged in, the default postcode is your Just Eat account's default delivery address, so you don't need to set one. `JUST_EAT_POSTCODE` is only a fallback for when you're not logged in.
 
 ### Claude Code
 
 ```powershell
-claude mcp add just-eat --scope user --env JUST_EAT_POSTCODE="SW1A 1AA" -- node <path>\src\index.js
+claude mcp add just-eat --scope user -- node <path>\src\index.js
 ```
 
 ### Claude Desktop
@@ -34,8 +36,7 @@ Add this to `claude_desktop_config.json`:
   "mcpServers": {
     "just-eat": {
       "command": "node",
-      "args": ["<path>\\src\\index.js"],
-      "env": { "JUST_EAT_POSTCODE": "SW1A 1AA" }
+      "args": ["<path>\\src\\index.js"]
     }
   }
 }
@@ -44,7 +45,7 @@ Add this to `claude_desktop_config.json`:
 ### Codex
 
 ```powershell
-codex mcp add just-eat --env JUST_EAT_POSTCODE="SW1A 1AA" -- node <path>\src\index.js
+codex mcp add just-eat -- node <path>\src\index.js
 ```
 
 Or add this to `~/.codex/config.toml`:
@@ -55,11 +56,17 @@ command = "node"
 args = ['<path>\src\index.js']
 startup_timeout_sec = 30
 tool_timeout_sec = 300
-
-[mcp_servers.just-eat.env]
-JUST_EAT_POSTCODE = "SW1A 1AA"
 ```
 
+## Updating
+
+Ask Claude or Codex to "update the Just Eat MCP" (the `update` tool), or run:
+
+```powershell
+npm run update
+```
+
+Either way it pulls the latest version from GitHub and reinstalls dependencies. Restart Claude or Codex afterwards. Installs from before the `update` tool existed need one manual update: run `git pull` then `npm install` in the `just-eat-mcp` folder.
 ## Logging in (only needed for account tools and ordering)
 
 Tools that read restaurants, menus, reviews or what's open work without a login.
@@ -97,7 +104,7 @@ Limits for now: items with required choices (e.g. pick a sauce) aren't supported
 | `autocomplete` | Just Eat's search suggestions |
 | `search_dishes` | Find which places sell a dish, with prices |
 | `find_item_across_restaurants` | Compare one item's price across several restaurants |
-| `compare_restaurants` | Compare 2â€“6 places side by side |
+| `compare_restaurants` | Compare 2–6 places side by side |
 
 **Restaurants** (no login needed)
 
@@ -123,12 +130,11 @@ Limits for now: items with required choices (e.g. pick a sauce) aren't supported
 | `auth_status`, `get_profile`, `get_saved_addresses` | Login status, profile, marketing preferences, addresses |
 | `get_order_history`, `get_order`, `get_spending_summary` | Orders, one order's details, total spent and favourite places |
 | `get_payment_methods` | Takeaway Pay, account credit, and the checkout payment options for your active basket (saved cards, wallets, PayPal, cash) |
-| `check_cash` | Whether one takeaway accepts cash (checked in the background, never places an order) |
-| `find_cash_takeaways` | Checks **every** place listed for a postcode the same way, then lists independents and chains, each split into cash, card-only and unknown. A full area (~400 places) takes a few minutes in the background; call it again to see progress. Results are saved in `.cash-cache.json` for 7 days. `skip_chains` makes it faster by skipping chains and supermarkets |
-| `get_account_credit`, `get_gift_card_redemptions` | Credit balance and history, redeemed gift cards |
+| `check_cash` | Whether one takeaway takes cash, read from Just Eat's own checkout page (Cash is the last payment option when it's offered). Runs in a hidden browser with a throwaway basket that's emptied straight after. Never places an order |
+| `find_cash_takeaways` | Checks every open independent near a postcode the same way and lists cash vs card-only. Chains and supermarkets are skipped by default (`skip_chains: false` includes them). Checks run one at a time to avoid rate limits, and confirmed answers are cached in `.cash-cache.json` for 7 days, so repeat scans are instant |
+| `get_account_credit` | Credit balance and history |
 | `get_loyalty`, `get_stampcard`, `get_offer_notifications` | JET+, memberships, stamp cards, personal offers |
 | `get_baskets`, `get_basket`, `get_delivery_times` | Active basket and available checkout time slots |
-| `get_dietary_exclusions` | Account exclusions, for example alcohol |
 | `get_preferred_cards` / `set_preferred_cards` | Your preferred cards, stored locally (label, brand, last 4 only) |
 | `prepare_order` / `place_order` / `cancel_prepared_order` | Order and pay with your preferred card, after you confirm |
 

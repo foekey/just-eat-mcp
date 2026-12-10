@@ -105,6 +105,28 @@ async function accessToken() {
   );
 }
 
+/** The website's stored login (minus tokens), kept so the check browser can be signed in again. */
+export function saveBrowserUser(user) {
+  const { access_token, refresh_token, expires_at, ...rest } = user || {};
+  tokens = { ...loadTokens(), browserUser: rest };
+  saveTokens(tokens);
+}
+export const browserUser = () => loadTokens().browserUser || null;
+
+/** Adopts tokens the check browser refreshed (refresh tokens rotate, so the newest one must be kept). */
+export function adoptTokens({ access_token, refresh_token, expires_at }) {
+  if (!refresh_token) return;
+  tokens = { ...loadTokens(), access_token, refresh_token, expires_at: expires_at ? expires_at * 1000 : 0 };
+  saveTokens(tokens);
+}
+
+/** Valid tokens right now (refreshing if needed), for handing the login to the check browser. */
+export async function currentTokens() {
+  await accessToken();
+  const t = loadTokens();
+  return { access_token: t.access_token, refresh_token: t.refresh_token, expires_at: t.expires_at || jwtExp(t.access_token) };
+}
+
 // ---------- requests ----------
 const cache = new Map();
 
@@ -132,6 +154,12 @@ export async function request(url, { auth = false, method = "GET", body, query, 
     await refreshAccessToken();
     res = await doFetch();
   }
+  // Rate limited: wait as long as Just Eat asks (short waits only) and retry a few times.
+  for (let i = 0; res.status === 429 && i < 3; i++) {
+    const wait = Math.min(10, Number(res.headers.get("retry-after")) || 2 * (i + 1));
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    res = await doFetch();
+  }
   const text = await res.text();
   let data;
   try {
@@ -144,7 +172,9 @@ export async function request(url, { auth = false, method = "GET", body, query, 
       typeof data === "object" && data
         ? data.message || data.error || data.fault?.errors?.[0]?.description || data.Errors?.[0]?.Description || ""
         : String(data).slice(0, 120);
-    throw new JustEatError(`Just Eat API ${res.status} for ${u.pathname}${detail ? `: ${detail}` : ""}`, res.status, data);
+    const err = new JustEatError(`Just Eat API ${res.status} for ${u.pathname}${detail ? `: ${detail}` : ""}`, res.status, data);
+    err.retryAfter = res.headers.get("retry-after");
+    throw err;
   }
   if (cacheMs && key) cache.set(key, { data, until: Date.now() + cacheMs });
   return data;

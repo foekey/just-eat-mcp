@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Just Eat (UK) MCP server. Read-only: it looks things up, it never orders or pays.
+// Just Eat (UK) MCP server. Looks things up; ordering only via prepare_order + place_order after the user confirms.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -9,31 +9,52 @@ import { HELP_TOPICS, searchHelp } from "./help.js";
 import { scanArea, checkOne, autoScan } from "./cashscan.js";
 import { autoLogin, SNIPPET } from "./autologin.js";
 import * as order from "./order.js";
+import { checkForUpdate, applyUpdate, lastCheck } from "./update.js";
 
 // One sign-in window at a time, shared by first-start login and the login tool.
 let loginJob = null;
 function startLogin(timeoutMs) {
   loginJob ||= autoLogin({ timeoutMs }).then((r) => {
-    if (r.ok && DEFAULT_POSTCODE && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(DEFAULT_POSTCODE);
+    if (r.ok) loadAccountPostcode().then(startAutoScan);
     return r;
   }).finally(() => (loginJob = null));
   return loginJob;
 }
 
-const DEFAULT_POSTCODE = process.env.JUST_EAT_POSTCODE || "";
-const server = new McpServer({ name: "just-eat", version: "1.0.0" });
+// Default postcode: the logged-in account's default delivery address, else JUST_EAT_POSTCODE.
+const ENV_POSTCODE = process.env.JUST_EAT_POSTCODE || "";
+let accountPostcode = "";
+let postcodeReady = Promise.resolve();
+function loadAccountPostcode() {
+  postcodeReady = (async () => {
+    if (!hasAuth()) return;
+    try {
+      const a = await je.account.addresses();
+      const list = a?.Addresses || [];
+      const def = list.find((x) => x.AddressId === a.DefaultAddress) || list[0];
+      if (def?.ZipCode) accountPostcode = def.ZipCode;
+    } catch {}
+  })();
+  return postcodeReady;
+}
+const defaultPostcode = () => accountPostcode || ENV_POSTCODE;
+function startAutoScan() {
+  if (hasAuth() && defaultPostcode() && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(defaultPostcode());
+}
+const server = new McpServer({ name: "just-eat", version: "1.1.0" });
 
 const ok = (data) => ({ content: [{ type: "text", text: JSON.stringify(data, null, 1) }] });
 const fail = (e) => ({ isError: true, content: [{ type: "text", text: e?.message || String(e) }] });
 const pc = (p) => {
-  const v = p || DEFAULT_POSTCODE;
-  if (!v) throw new Error("A postcode is needed (or set JUST_EAT_POSTCODE in the MCP config).");
+  const v = p || defaultPostcode();
+  if (!v) throw new Error("A postcode is needed. Ask the user for theirs, or log in (the account's saved delivery address is used automatically).");
   return v;
 };
 
 function tool(name, description, shape, fn, annotations = { readOnlyHint: true, openWorldHint: true }) {
   server.registerTool(name, { description, inputSchema: shape, annotations }, async (args) => {
     try {
+      await Promise.race([postcodeReady, new Promise((r) => setTimeout(r, 5000))]);
       return ok(await fn(args || {}));
     } catch (e) {
       return fail(e);
@@ -58,8 +79,8 @@ tool(
     open_now: z.boolean().optional(),
     min_rating: z.number().min(0).max(6).optional(),
     free_delivery: z.boolean().optional(),
-    max_delivery_fee: z.number().optional().describe("Â£"),
-    max_minimum_order: z.number().optional().describe("Â£"),
+    max_delivery_fee: z.number().optional().describe("£"),
+    max_minimum_order: z.number().optional().describe("£"),
     max_distance_km: z.number().optional(),
     new_only: z.boolean().optional(),
     sort: z.enum(je.SORT_KEYS).optional(),
@@ -158,11 +179,11 @@ tool(
   "get_restaurant",
   "Everything about one restaurant: address, cuisines, tags, live status (busy/offline), opening times, rating breakdown, current promotion, menu categories and (with a postcode) delivery fee/ETA to you.",
   { restaurant, postcode },
-  (a) => je.restaurantDetails(a.restaurant, a.postcode || DEFAULT_POSTCODE || undefined),
+  (a) => je.restaurantDetails(a.restaurant, a.postcode || defaultPostcode() || undefined),
 );
 
 tool("get_opening_times", "Weekly delivery and collection opening hours for a restaurant.", { restaurant, postcode }, async (a) => {
-  const { slug } = await je.resolveRestaurant(a.restaurant, a.postcode || DEFAULT_POSTCODE || undefined);
+  const { slug } = await je.resolveRestaurant(a.restaurant, a.postcode || defaultPostcode() || undefined);
   const m = await je.manifest(slug);
   return { restaurant: m.RestaurantInfo?.Name, timeZone: m.RestaurantInfo?.TimeZone, openingTimes: je.openingTimes(m) };
 });
@@ -172,18 +193,18 @@ tool(
   "A restaurant's menu: categories with items and prices (unavailable items flagged). Use compact=true for just category names/counts, or category='...' for one section.",
   { restaurant, postcode, category: z.string().optional(), compact: z.boolean().optional() },
   async (a) => {
-    const { slug, id } = await je.resolveRestaurant(a.restaurant, a.postcode || DEFAULT_POSTCODE || undefined);
+    const { slug, id } = await je.resolveRestaurant(a.restaurant, a.postcode || defaultPostcode() || undefined);
     return je.getMenu(slug, { category: a.category, compact: a.compact, id });
   },
 );
 
 tool("search_menu", "Search one restaurant's menu for items (matches names, descriptions, categories, options).", { restaurant, query: z.string(), postcode, limit: z.number().int().max(100).optional() }, async (a) => {
-  const { slug } = await je.resolveRestaurant(a.restaurant, a.postcode || DEFAULT_POSTCODE || undefined);
+  const { slug } = await je.resolveRestaurant(a.restaurant, a.postcode || defaultPostcode() || undefined);
   return je.searchMenu(slug, a.query, a.limit);
 });
 
 tool("get_menu_item", "Full details of one menu item: sizes/variations, prices, required/optional choices and add-on prices, nutrition where given.", { restaurant, item: z.string().describe("Item id or name"), postcode }, async (a) => {
-  const { slug } = await je.resolveRestaurant(a.restaurant, a.postcode || DEFAULT_POSTCODE || undefined);
+  const { slug } = await je.resolveRestaurant(a.restaurant, a.postcode || defaultPostcode() || undefined);
   return je.getItem(slug, a.item);
 });
 
@@ -192,7 +213,7 @@ tool(
   "Recent customer reviews for a restaurant, newest first. Page with next_cursor.",
   { restaurant, postcode, limit: z.number().int().min(1).max(100).optional(), cursor: z.string().optional(), with_comments_only: z.boolean().optional() },
   async (a) => {
-    const r = await je.resolveRestaurant(a.restaurant, a.postcode || DEFAULT_POSTCODE || undefined);
+    const r = await je.resolveRestaurant(a.restaurant, a.postcode || defaultPostcode() || undefined);
     const id = r.id || (await je.manifest(r.slug)).RestaurantId;
     return je.reviews(id, { limit: a.limit, cursor: a.cursor, withCommentsOnly: a.with_comments_only });
   },
@@ -212,7 +233,7 @@ tool("get_delivery_fees", "Delivery fee bands (fee by basket value) and minimum 
 });
 
 tool("get_restaurant_status", "Live status for a restaurant: open/closed, busy, temporarily offline, extra ETA, unavailable items.", { restaurant, postcode }, async (a) => {
-  const r = await je.resolveRestaurant(a.restaurant, a.postcode || DEFAULT_POSTCODE || undefined);
+  const r = await je.resolveRestaurant(a.restaurant, a.postcode || defaultPostcode() || undefined);
   const id = r.id || (await je.manifest(r.slug)).RestaurantId;
   const dy = await je.dynamicMenu(id);
   return {
@@ -230,7 +251,7 @@ tool("get_restaurant_status", "Live status for a restaurant: open/closed, busy, 
   };
 });
 
-tool("get_promotions", "Current promotion banner/offer for one or more restaurants (e.g. 'Â£10 off your first order').", { restaurant_ids: z.array(z.string()).min(1).max(20) }, async (a) =>
+tool("get_promotions", "Current promotion banner/offer for one or more restaurants (e.g. '£10 off your first order').", { restaurant_ids: z.array(z.string()).min(1).max(20) }, async (a) =>
   Promise.all(a.restaurant_ids.map(async (id) => ({ restaurantId: id, promotion: await je.promotions(id).catch(() => null) }))),
 );
 
@@ -303,14 +324,27 @@ tool(
   },
 );
 tool("auth_status",  "Whether the MCP is logged in to a Just Eat account, and whose.", {}, async () => {
-  if (!hasAuth()) return { loggedIn: false, howTo: "Call the login tool, or run `npm run login` in the just-eat-mcp folder." };
+  const extra = {
+    defaultPostcode: defaultPostcode() || null,
+    postcodeSource: accountPostcode ? "your Just Eat saved address" : ENV_POSTCODE ? "JUST_EAT_POSTCODE setting" : "none (ask the user)",
+    ...(lastCheck?.updateAvailable ? { updateAvailable: "A newer version is on GitHub. Call the update tool." } : {}),
+  };
+  if (!hasAuth()) return { loggedIn: false, howTo: "Call the login tool, or run `npm run login` in the just-eat-mcp folder.", ...extra };
   try {
     const o = await je.account.orders({ pageSize: 1 });
-    return { loggedIn: true, consumerId: o.consumerId };
+    return { loggedIn: true, consumerId: o.consumerId, ...extra };
   } catch (e) {
-    return { loggedIn: false, error: e.message };
+    return { loggedIn: false, error: e.message, ...extra };
   }
 });
+
+tool(
+  "update",
+  "Check GitHub for a newer version of this MCP and install it. With apply=false (default) it only checks. After installing, tell the user to restart Claude/Codex.",
+  { apply: z.boolean().optional().describe("Install the update (default: just check)") },
+  async (a) => (a.apply ? applyUpdate() : checkForUpdate()),
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+);
 
 tool("get_profile", "Your Just Eat account profile (name, email, phone) and marketing preferences.", {}, needAuth(async () => {
   const [p, m] = await Promise.allSettled([je.account.profile(), je.account.marketing()]);
@@ -388,7 +422,7 @@ tool(
 
 tool(
   "check_cash",
-  "Does a takeaway accept cash? Uses saved scan results if there are any; otherwise creates a throwaway basket with its cheapest item, reads Just Eat's cash flag, and deletes the basket. Never places an order. Needs login.",
+  "Can you pay this takeaway's driver in cash on delivery? Read from Just Eat's real checkout page (its 'Cash' option), using saved results when there are any. Never places an order. Needs login.",
   { restaurant, postcode, service: z.enum(["delivery", "collection"]).optional() },
   needAuth(async (a) => {
     const p = pc(a.postcode);
@@ -399,29 +433,28 @@ tool(
 
 tool(
   "find_cash_takeaways",
-  "List which takeaways at a postcode take cash, split into independents and chains, each as cash / card-only / unknown. Covers every place open right now by default. Results come from a background scan (started automatically for JUST_EAT_POSTCODE, and saved for 7 days), so this is usually instant; a first scan of a new area takes about a minute. Never places an order: each check is a throwaway basket that is deleted straight away.",
+  "List which takeaways near a postcode let you pay the driver in cash on delivery (Just Eat's 'Cash' payment option at checkout - not card or online payment). Checks every independent that delivers to the postcode, open or not, read from Just Eat's real checkout page; chains are skipped by default because they almost never take cash. Results are cached for 7 days and a scan runs in the background for the account's own postcode, so this is usually instant; a first scan of a new area takes a few minutes (call again to see progress). Give the user the full cash list. Never places an order.",
   {
     postcode,
-    open_now_only: z.boolean().optional().describe("Default true: only places open now. false = every listed place"),
-    skip_chains: z.boolean().optional().describe("Don't check chains/supermarkets. They're listed as skipped, not as card-only"),
+    open_now_only: z.boolean().optional().describe("Only places open right now. Default false: every place that delivers here (each result says if it's open now)"),
+    skip_chains: z.boolean().optional().describe("Skip chains/supermarkets (default true: they almost never take cash). They're listed as skipped, not as card-only"),
     include_shops: z.boolean().optional().describe("Include supermarkets, convenience, alcohol and other shops. Default true"),
     refresh: z.boolean().optional().describe("Ignore saved results and recheck everything"),
-    wait_seconds: z.number().int().min(0).max(180).optional().describe("Max wait for an unfinished scan before returning what's known. Default 90"),
+    wait_seconds: z.number().int().min(0).max(180).optional().describe("Max wait for an unfinished scan before returning what's known. Default 120"),
   },
   needAuth((a) =>
     scanArea({
       postcode: pc(a.postcode),
-      openNowOnly: a.open_now_only ?? true,
-      skipChains: a.skip_chains ?? false,
+      openNowOnly: a.open_now_only ?? false,
+      skipChains: a.skip_chains ?? true,
       includeShops: a.include_shops ?? true,
       refresh: a.refresh ?? false,
-      waitSeconds: a.wait_seconds ?? 90,
+      waitSeconds: a.wait_seconds ?? 120,
     }),
   ),
 );
 tool("get_account_credit", "Your account credit balance and history (refunds, goodwill credit, gift cards).", {}, needAuth(() => je.account.credit()));
 
-tool("get_gift_card_redemptions", "Gift cards you've redeemed.", {}, needAuth(() => je.account.giftcards()));
 
 tool("get_loyalty", "Loyalty info: JET+ membership, memberships, connected loyalty schemes and loyalty state.", {}, needAuth(async () => {
   const keys = ["memberships", "jetPlus", "loyaltyState", "loyaltySchemes"];
@@ -432,8 +465,6 @@ tool("get_loyalty", "Loyalty info: JET+ membership, memberships, connected loyal
 tool("get_stampcard", "Your stamp card progress at a restaurant (stamp cards give a discount after N orders).", { restaurant_id: z.string() }, needAuth((a) => je.account.stampcard(a.restaurant_id)));
 
 tool("get_offer_notifications", "Personal offers you have for given restaurant ids.", { restaurant_ids: z.array(z.string()).min(1).max(50) }, needAuth((a) => je.account.offerNotifications(a.restaurant_ids)));
-
-tool("get_dietary_exclusions", "Your dietary/age exclusions (e.g. alcohol hidden) set on the account.", {}, needAuth(() => je.account.exclusions()));
 
 tool("get_delivery_times", "Available delivery/collection time slots for a basket at checkout.", { basket_id: z.string() }, needAuth((a) => je.account.checkoutTimes(a.basket_id)));
 
@@ -528,7 +559,8 @@ server.server.oninitialized = () => {
   // First start without a login: open the sign-in window by itself (set JUST_EAT_AUTO_LOGIN=0 to disable).
   if (!hasAuth() && process.env.JUST_EAT_AUTO_LOGIN !== "0") startLogin(600_000);
   // Keep cash results warm in the background for the default postcode (silent; set JUST_EAT_AUTO_SCAN=0 to disable).
-  else if (hasAuth() && DEFAULT_POSTCODE && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(DEFAULT_POSTCODE);
+  else loadAccountPostcode().then(startAutoScan);
+  checkForUpdate().catch(() => {}); // quiet; the result shows up in auth_status and the update tool
 };
 
 await server.connect(new StdioServerTransport());

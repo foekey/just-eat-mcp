@@ -54,10 +54,10 @@ await call("contact_support", {});
 const auth = await call("auth_status", {});
 
 if (auth?.loggedIn) {
-  for (const n of ["get_profile", "get_saved_addresses", "get_order_history", "get_spending_summary", "get_baskets", "get_payment_methods", "get_account_credit", "get_gift_card_redemptions", "get_loyalty", "get_dietary_exclusions"]) await call(n, {});
-  await call("check_cash", { restaurant: slug, postcode: PC });
+  for (const n of ["get_profile", "get_saved_addresses", "get_order_history", "get_spending_summary", "get_baskets", "get_payment_methods", "get_account_credit", "get_loyalty"]) await call(n, {});
+  if (process.env.SMOKE_CASH) await call("check_cash", { restaurant: slug, postcode: PC });
   // Full scan of places open now (results saved to .cash-cache.json).
-  await call("find_cash_takeaways", { postcode: PC, wait_seconds: 120 });
+  if (process.env.SMOKE_CASH) await call("find_cash_takeaways", { postcode: PC, wait_seconds: 120 }); // opens a hidden browser; opt in
   await call("get_stampcard", { restaurant_id: id });
   await call("get_offer_notifications", { restaurant_ids: [id] });
 } else console.log("\n(not logged in - skipped account tools; run `npm run login`)");
