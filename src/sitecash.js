@@ -147,6 +147,7 @@ async function openCheckerLocked() {
   if (!b) throw new Error("The cash check needs Brave, Chrome or Edge installed.");
   const page = await b.firstPage();
   let ok = false;
+  let injected = null;
   try {
     for (let i = 0; i < 40 && !(await page.eval("document.readyState === 'complete' && location.host.includes('just-eat')").catch(() => false)); i++) await sleep(250);
     const t = await currentTokens();
@@ -154,7 +155,13 @@ async function openCheckerLocked() {
     const home = await page.eval("location.href + ' | ' + document.title").catch((e) => "eval failed: " + e.message);
     log("cash", `home page: ${home}`);
     await page.eval(`localStorage[${JSON.stringify(STORAGE_KEY)}] = ${JSON.stringify(JSON.stringify(u))}; true`);
-    log("cash", `login handed to window (token valid ${Math.round((t.expires_at - Date.now()) / 60000)} min)`);
+    // The website's server reads the login from the je-at / je-rt cookies (access / refresh token);
+    // if those hold a retired token, checkout redirects to the login page. Set them to the live login.
+    const exp = Math.floor(Date.now() / 1000) + 180 * 86400;
+    for (const [name, value] of [["je-at", t.access_token], ["je-rt", t.refresh_token]])
+      await page.send("Network.setCookie", { name, value, url: `${SITE}/`, path: "/", secure: true, expires: exp });
+    injected = t.refresh_token;
+    log("cash", `login handed to window, storage + cookies (token valid ${Math.round((t.expires_at - Date.now()) / 60000)} min)`);
     ok = true;
   } finally {
     if (!ok) b.close();
@@ -194,7 +201,7 @@ async function openCheckerLocked() {
         const where = await page.eval("location.pathname + ' | ' + document.title + ' | ' + document.body.innerText.slice(0, 160).replace(/\\s+/g, ' ')").catch((e) => "eval failed: " + e.message);
         log("cash", `${slug}: no payment list (${r?.login ? "login page" : "timeout"}) at ${where}`);
       }
-      if (r?.login) throw Object.assign(new Error("The check browser got logged out. Call the `login` tool, then try again."), { status: 401 });
+      if (r?.login) throw Object.assign(new Error("Just Eat's checkout page sent the cash-check window to its login page, so nothing was checked. Signing in again is unlikely to help: run debug_info and send its log to whoever maintains this MCP."), { status: 401 });
       if (!r) return { restaurant, acceptsCash: null, note: "checkout page didn't load its payment options" };
       log("cash", `${slug}: ${r.types.includes("cash") ? "CASH" : "no cash"} [${r.types.join(",")}] qty ${quantity}`);
       return { restaurant, acceptsCash: r.types.includes("cash"), paymentMethods: r.types };
@@ -206,10 +213,20 @@ async function openCheckerLocked() {
   const close = async () => {
     // Take the login back: the page may have refreshed it, which retires the token the MCP holds.
     const u = await page.eval(`(() => { try { return JSON.parse(localStorage[${JSON.stringify(STORAGE_KEY)}]) } catch { return null } })()`).catch(() => null);
+    // The site may have refreshed the login in its cookies or its storage; keep whichever changed.
+    const jar = await page.send("Network.getCookies", { urls: [`${SITE}/`] }).catch(() => ({ cookies: [] }));
+    const cAt = jar.cookies.find((c) => c.name === "je-at")?.value, cRt = jar.cookies.find((c) => c.name === "je-rt")?.value;
+    let newest = u;
+    if (cRt && cRt !== injected && (!u?.refresh_token || u.refresh_token === injected)) {
+      let expSec = 0;
+      try { expSec = JSON.parse(Buffer.from(cAt.split(".")[1], "base64url").toString()).exp; } catch {}
+      newest = { access_token: cAt, refresh_token: cRt, expires_at: expSec };
+      log("cash", "site refreshed the login in its cookies; taking that one back");
+    }
     page.close();
     b.close();
-    log("cash", `check window closed; browser login ${u?.refresh_token ? "present" : "missing"}`);
-    if (u?.refresh_token) adoptTokens(u);
+    log("cash", `check window closed; browser login ${newest?.refresh_token ? "present" : "missing"}`);
+    if (newest?.refresh_token) adoptTokens(newest);
     dropLock();
   };
   return { check, close };
