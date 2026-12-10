@@ -94,12 +94,71 @@ function findVariation({ it, det }, menu, want) {
     (size ? vars.find((x) => (x.Name || "").toLowerCase() === size) || vars.find((x) => (x.Name || "").toLowerCase().includes(size)) : null) ||
     (vars.length === 1 ? vars[0] : null);
   if (!v) throw new JustEatError(`"${item.Name}" comes in ${vars.map((x) => x.Name || "Regular").join(", ")}. Say which size.`, 400);
-  const minOf = new Map((det?.ModifierGroups || []).map((g) => [g.Id, g]));
-  const required = (v.ModifierGroupsIds || []).map((g) => minOf.get(g)).filter((g) => g && g.MinChoices > 0);
-  if (required.length) throw new JustEatError(`"${item.Name}" needs choices (${required.map((g) => g.Name).join(", ")}). Items with required choices aren't supported yet: add that one in the Just Eat app.`, 400);
-  return { name: v.Name ? `${item.Name} (${v.Name})` : item.Name, variationId: v.Id, unitPrice: v.BasePrice, quantity: want.quantity || 1, notes: want.notes || "" };
+  const { modifierGroups, picked, extra } = pickChoices(det, v, want.choices || [], item.Name);
+  return {
+    name: (v.Name ? `${item.Name} (${v.Name})` : item.Name) + (picked.length ? ` - ${picked.join(", ")}` : ""),
+    variationId: v.Id,
+    unitPrice: Math.round((v.BasePrice + extra) * 100) / 100,
+    quantity: want.quantity || 1,
+    notes: want.notes || "",
+    modifierGroups,
+  };
 }
 
+/**
+ * Turns choice names ("No Salad", "Garlic Sauce", "2x Chilli Sauce") into the basket's
+ * modifierGroups, checking each group's min/max. Required groups left empty are an error that
+ * lists the options, so the model can ask the user.
+ */
+function pickChoices(det, v, wanted, itemName) {
+  const groupById = new Map((det?.ModifierGroups || []).map((g) => [g.Id, g]));
+  const setById = new Map((det?.ModifierSets || []).map((s) => [s.Id, s.Modifier || s]));
+  const groups = (v.ModifierGroupsIds || []).map((id) => groupById.get(id)).filter(Boolean).map((g) => ({
+    id: g.Id,
+    name: g.Name,
+    min: g.MinChoices || 0,
+    max: g.MaxChoices || 0,
+    options: (g.Modifiers || []).map((sid) => setById.get(sid)).filter(Boolean).map((m) => ({ id: m.Id, name: m.Name, price: m.AdditionPrice || 0 })),
+  }));
+  const chosen = new Map(groups.map((g) => [g.id, new Map()]));
+  const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  for (const raw of wanted) {
+    const m = String(raw).trim().match(/^(\d+)\s*x\s*(.+)$/i);
+    const qty = m ? Number(m[1]) : 1;
+    const want = norm(m ? m[2] : raw);
+    // Exact name first, then a group whose options contain it; prefer groups still needing picks.
+    const hits = [];
+    for (const g of groups) for (const o of g.options) if (norm(o.name) === want) hits.push({ g, o });
+    if (!hits.length) for (const g of groups) for (const o of g.options) if (want.length >= 3 && norm(o.name).includes(want)) hits.push({ g, o });
+    if (!hits.length) {
+      throw new JustEatError(`"${raw}" isn't an option for ${itemName}. Options: ${groups.map((g) => `${g.name}: ${g.options.map((o) => o.name).join(" / ")}`).join("; ")}`, 400);
+    }
+    const count = (g) => [...chosen.get(g.id).values()].reduce((a, b) => a + b, 0);
+    const hit = hits.find((h) => count(h.g) < (h.g.max || Infinity)) || hits[0];
+    const sel = chosen.get(hit.g.id);
+    sel.set(hit.o.id, (sel.get(hit.o.id) || 0) + qty);
+  }
+  const problems = [];
+  for (const g of groups) {
+    const n = [...chosen.get(g.id).values()].reduce((a, b) => a + b, 0);
+    if (n < g.min) problems.push(`${g.name} (pick ${g.min}${g.max > g.min ? `-${g.max}` : ""}): ${g.options.map((o) => o.name + (o.price ? ` +£${o.price.toFixed(2)}` : "")).join(" / ")}`);
+    if (g.max && n > g.max) problems.push(`${g.name}: at most ${g.max} (got ${n})`);
+  }
+  if (problems.length) throw new JustEatError(`${itemName} needs choices. Ask the user, then pass them in "choices". ${problems.join("; ")}`, 400);
+  const picked = [], modifierGroups = [];
+  let extra = 0;
+  for (const g of groups) {
+    const sel = chosen.get(g.id);
+    if (!sel.size) continue;
+    modifierGroups.push({ modifierGroupId: g.id, modifiers: [...sel].map(([modifierId, quantity]) => ({ modifierId, quantity })) });
+    for (const [id, q] of sel) {
+      const o = g.options.find((x) => x.id === id);
+      picked.push(q > 1 ? `${q}x ${o.name}` : o.name);
+      extra += (o.price || 0) * q;
+    }
+  }
+  return { modifierGroups, picked, extra };
+}
 const pending = new Map();
 
 function moneyOf(obj, keys) {
@@ -120,7 +179,7 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
 
   const basket = await account.createBasket({
     deals: [],
-    products: lines.map((l) => ({ date: new Date().toISOString(), productId: l.variationId, quantity: l.quantity, customerNotes: l.notes, modifierGroups: [], dealGroups: [] })),
+    products: lines.map((l) => ({ date: new Date().toISOString(), productId: l.variationId, quantity: l.quantity, customerNotes: l.notes, modifierGroups: l.modifierGroups, dealGroups: [] })),
     orderDetails: { location: { zipCode: loc.postcode, geoLocation: { latitude: loc.lat, longitude: loc.lng } } },
     menuGroupId: menu.MenuGroupId,
     restaurantSeoName: slug,

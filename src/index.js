@@ -605,13 +605,21 @@ tool(
 
 tool(
   "prepare_order",
-  "Step 1 of ordering. Builds a Just Eat basket and picks the first of your preferred cards that's saved on your account. Pays nothing. Returns a summary and an order_ref: show the summary to the user and get a clear yes before place_order.",
+  "Step 1 of ordering. Supports sizes and choices (sauces, salad, toppings: see get_menu_item). Builds a Just Eat basket and picks the first of your preferred cards that's saved on your account. Pays nothing. Returns a summary and an order_ref: show the summary to the user and get a clear yes before place_order.",
   {
     restaurant,
     postcode,
     service: z.enum(["delivery", "collection"]).optional(),
     items: z
-      .array(z.object({ item: z.string().describe("Item name or id from the menu"), size: z.string().optional(), quantity: z.number().int().min(1).max(20).optional(), notes: z.string().max(200).optional() }))
+      .array(
+        z.object({
+          item: z.string().describe("Item name or id from the menu"),
+          size: z.string().optional(),
+          choices: z.array(z.string()).optional().describe("Option names for the item's choice groups, e.g. [\"No Salad\", \"Garlic Sauce\", \"2x Chilli Sauce\"]. get_menu_item lists them. If a required choice is missing, the error lists the options so you can ask the user."),
+          quantity: z.number().int().min(1).max(20).optional(),
+          notes: z.string().max(200).optional(),
+        }),
+      )
       .min(1)
       .max(30),
   },

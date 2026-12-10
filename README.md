@@ -92,7 +92,7 @@ The token is saved to `.tokens.json` (git-ignored) and refreshed automatically, 
 3. `prepare_order` fills in the checkout the way the website does: your name and phone from your profile, as soon as possible, and the delivery address in use. If Just Eat's checkout ends up with a different address, it stops instead of sending food to the wrong place.
 4. **`place_order`** pays, but only after you confirm. The model must show you the summary and get a clear yes. Where the client supports it, the server also asks you directly in a confirmation prompt before paying. It stops if the total has changed since you confirmed, and each `order_ref` can only be paid once.
 
-Limits for now: items with required choices (e.g. pick a sauce) aren't supported, so add those in the app. If your bank asks for approval (3-D Secure), you get a link to approve it. Card payment uses Just Eat's unofficial checkout API, and has not yet been tested end-to-end with a real order.
+Items with choices work: say them naturally ("large, no salad, garlic sauce") and Claude passes them as `choices`. If a required choice is missing, the MCP lists the options so Claude can ask you, and it checks each group's limits (e.g. "choose 2"). Meal deals aren't supported yet. If your bank asks for approval (3-D Secure), you get a link to approve it. Card payment uses Just Eat's unofficial checkout API, and has not yet been tested end-to-end with a real order.
 ## Tools
 
 **Finding food** (no login needed)
