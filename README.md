@@ -11,7 +11,7 @@ It uses the same unofficial APIs the Just Eat website calls. They aren't documen
 Needs Node.js 18 or newer.
 
 ```powershell
-git clone https://github.com/<you>/just-eat-mcp
+git clone https://github.com/foekey/just-eat-mcp
 cd just-eat-mcp
 npm install
 npm test            # calls every public tool against the live API
@@ -92,7 +92,7 @@ The server saves the token to `.tokens.json` (git-ignored) and refreshes access 
 | `autocomplete` | Just Eat's search suggestions |
 | `search_dishes` | Find which places sell a dish, with prices |
 | `find_item_across_restaurants` | Compare one item's price across several restaurants |
-| `compare_restaurants` | Compare 2–6 places side by side |
+| `compare_restaurants` | Compare 2â€“6 places side by side |
 
 **Restaurants** (no login needed)
 
