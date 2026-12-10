@@ -141,11 +141,20 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
     service,
     items: lines.map((l) => ({ name: l.name, quantity: l.quantity, unitPrice: l.unitPrice, ...(l.notes ? { notes: l.notes } : {}) })),
     total,
-    deliverTo: checkout?.fulfilment?.location?.address || checkout?.fulfilment?.address || (service === "delivery" ? "your default Just Eat address" : undefined),
+    deliverTo: (() => {
+      const a = checkout?.fulfilment?.location?.address;
+      return a ? [...(a.lines || []), a.locality, a.postalCode].filter(Boolean).join(", ") : service === "delivery" ? "your default Just Eat address" : undefined;
+    })(),
     card: pick ? `${pick.preferred.label} (${pick.card.brand || "card"} ending ${pick.card.last4})` : null,
   };
 
   const problems = [];
+  // The checkout delivers to the address Just Eat picked; never let an order go somewhere other
+  // than the address the user switched to.
+  const coPc = checkout?.fulfilment?.location?.address?.postalCode;
+  const norm = (x) => String(x || "").replace(/\s+/g, "").toUpperCase();
+  if (service === "delivery" && coPc && norm(coPc) !== norm(postcode))
+    problems.push(`Just Eat would deliver this to ${summary.deliverTo}, not ${postcode}. Pick that address at checkout in the Just Eat app or site, or switch back with use_address.`);
   if (!preferred.length) problems.push("No preferred cards saved yet. Use set_preferred_cards first.");
   else if (!pick) problems.push(`None of your preferred cards is saved on your Just Eat account (saved: ${saved.map((s) => `${s.brand || "card"} ${s.last4}`).join(", ") || "none found"}). Add the card in the Just Eat app, or update set_preferred_cards.`);
   if (issues.length) problems.push(`Just Eat reports checkout issues: ${JSON.stringify(issues).slice(0, 400)}`);

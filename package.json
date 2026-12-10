@@ -1,6 +1,6 @@
 {
     "name":  "just-eat-mcp",
-    "version":  "1.2.1",
+    "version":  "1.3.0",
     "description":  "Just Eat UK MCP server for Claude and Codex: restaurants, menus, what\u0027s open, cash checks, card ordering",
     "main":  "src/index.js",
     "scripts":  {

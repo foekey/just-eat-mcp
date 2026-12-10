@@ -9,6 +9,7 @@ import { HELP_TOPICS, searchHelp } from "./help.js";
 import { scanArea, checkOne, autoScan } from "./cashscan.js";
 import { autoLogin, SNIPPET } from "./autologin.js";
 import * as order from "./order.js";
+import { readLocation, saveLocation, clearLocation, shapeAddresses, matchAddress } from "./location.js";
 import { checkForUpdate, applyUpdate, lastCheck } from "./update.js";
 import { STAMP, VERSION, COMMIT, log, tail, LOG_FILE } from "./debug.js";
 import { findBrowser, PROFILE_DIR } from "./browser.js";
@@ -41,7 +42,9 @@ function loadAccountPostcode() {
   })();
   return postcodeReady;
 }
-const defaultPostcode = () => accountPostcode || ENV_POSTCODE;
+// Order of preference: an address chosen with use_address, the account default, JUST_EAT_POSTCODE.
+const defaultPostcode = () => readLocation()?.postcode || accountPostcode || ENV_POSTCODE;
+const postcodeSourceText = () => (readLocation() ? `chosen with use_address (${readLocation().label || readLocation().postcode})` : accountPostcode ? "your Just Eat default address" : ENV_POSTCODE ? "JUST_EAT_POSTCODE setting" : "none (ask the user)");
 function startAutoScan() {
   if (hasAuth() && defaultPostcode() && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(defaultPostcode());
 }
@@ -336,7 +339,7 @@ tool(
 tool("auth_status",  "Whether the MCP is logged in to a Just Eat account, and whose.", {}, async () => {
   const extra = {
     defaultPostcode: defaultPostcode() || null,
-    postcodeSource: accountPostcode ? "your Just Eat saved address" : ENV_POSTCODE ? "JUST_EAT_POSTCODE setting" : "none (ask the user)",
+    postcodeSource: postcodeSourceText(),
     ...(lastCheck?.updateAvailable ? { updateAvailable: "A newer version is on GitHub. Call the update tool." } : {}),
   };
   if (!hasAuth()) return { loggedIn: false, howTo: "Call the login tool, or run `npm run login` in the just-eat-mcp folder.", ...extra };
@@ -375,7 +378,7 @@ tool(
         checkBrowserLoginSaved: Boolean(tok.browserUser),
       },
       defaultPostcode: defaultPostcode() || null,
-      postcodeSource: accountPostcode ? "account address" : ENV_POSTCODE ? "JUST_EAT_POSTCODE" : "none",
+      postcodeSource: postcodeSourceText(),
       cashCacheEntries: cache,
       update: lastCheck,
       logFile: LOG_FILE,
@@ -397,7 +400,57 @@ tool("get_profile", "Your Just Eat account profile (name, email, phone) and mark
   return { profile: p.value ?? p.reason?.message, marketingPreferences: m.value ?? m.reason?.message };
 }));
 
-tool("get_saved_addresses", "Your saved delivery addresses and default address.", {}, needAuth(() => je.account.addresses()));
+tool(
+  "get_saved_addresses",
+  "Your saved Just Eat delivery addresses, numbered, showing the account default and which one the MCP is using now.",
+  {},
+  needAuth(async () => {
+    const list = shapeAddresses(await je.account.addresses());
+    const active = readLocation();
+    return {
+      usingNow: { postcode: defaultPostcode() || null, from: postcodeSourceText() },
+      addresses: list.map((x) => ({ ...x, inUse: active ? active.addressId === x.addressId && active.source === "saved" : x.isAccountDefault })),
+      howToSwitch: "use_address with a number, postcode or words from the address; or any UK postcode. use_address with nothing goes back to the account default.",
+    };
+  }),
+);
+
+tool(
+  "use_address",
+  "Switch the address the MCP works from (searches, what's open, cash scans and orders). Pass a saved address (its number from get_saved_addresses, its postcode, or words from it) or any UK postcode. Pass nothing to go back to the account's default address. Saved on this computer, so it lasts across restarts. This doesn't change anything on the Just Eat account itself.",
+  { address: z.string().optional().describe("Saved address number, postcode or words, or any UK postcode. Empty = back to account default") },
+  async (a) => {
+    const q = (a.address || "").trim();
+    if (!q) {
+      clearLocation();
+      await loadAccountPostcode();
+      return { usingNow: defaultPostcode() || null, from: postcodeSourceText() };
+    }
+    let saved = null;
+    if (hasAuth()) {
+      try {
+        saved = matchAddress(shapeAddresses(await je.account.addresses()), q);
+      } catch {}
+    }
+    if (saved) {
+      saveLocation({ source: "saved", addressId: saved.addressId, postcode: saved.postcode, label: saved.label });
+      return { usingNow: saved.postcode, address: saved.label, from: "saved address" };
+    }
+    if (!/^[A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2}$/.test(q))
+      throw new Error(`"${q}" doesn't match a saved address or look like a full UK postcode. Use get_saved_addresses to see the saved ones.`);
+    await je.locationFor(q); // checks Just Eat knows the postcode
+    const nice = q.replace(/\s+/g, "").toUpperCase().replace(/^(.+)(\d[A-Z]{2})$/, "$1 $2");
+    const area = await je.discovery(q).then((d) => `${d.metaData?.area || ""} (${d.metaData?.district || ""})`).catch(() => "");
+    saveLocation({ source: "postcode", postcode: nice, label: area.trim() });
+    return {
+      usingNow: nice,
+      area,
+      from: "postcode",
+      note: "Searches and cash scans use this postcode. Orders still go to an address saved on the Just Eat account, so add it there before ordering to it.",
+    };
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+);
 
 tool(
   "get_order_history",

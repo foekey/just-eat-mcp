@@ -8,3 +8,4 @@ node_modules/
 .browser-profile.lock
 .debug.log
 .debug.log.old
+.location.json

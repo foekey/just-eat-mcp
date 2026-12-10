@@ -1,6 +1,6 @@
 # just-eat-mcp
 
-An MCP server for **Just Eat UK** (just-eat.co.uk). It has 48 tools. Most only look things up. Ordering is a separate two-step flow that pays with one of your preferred cards, and only after you confirm.
+An MCP server for **Just Eat UK** (just-eat.co.uk). It has 50 tools. Most only look things up. Ordering is a separate two-step flow that pays with one of your preferred cards, and only after you confirm.
 
 It uses the same unofficial APIs the Just Eat website calls. They aren't documented and can change without notice. Use it for personal projects only.
 
@@ -19,7 +19,7 @@ npm test            # calls every public tool against the live API
 
 In the commands below, replace `<path>` with the full path to `just-eat-mcp`.
 
-**Postcode:** once you're logged in, the default postcode is your Just Eat account's default delivery address, so you don't need to set one. `JUST_EAT_POSTCODE` is only a fallback for when you're not logged in.
+**Address:** once you're logged in, the MCP works from your Just Eat account's default delivery address, so you don't need to set a postcode. To use somewhere else, ask to switch address: `use_address` takes one of your saved addresses (by number, postcode or words from it) or any UK postcode, and remembers it on this computer. Ask to switch back and it returns to the account default. `JUST_EAT_POSTCODE` is only a fallback for when you're not logged in.
 
 ### Claude Code
 
@@ -89,7 +89,8 @@ The token is saved to `.tokens.json` (git-ignored) and refreshed automatically, 
 
 1. **Save your preferred cards once:** ask for `set_preferred_cards`, e.g. "my preferred cards are Monzo Visa ending 1234, then Amex ending 9876". They're kept in `.preferred-cards.json` (git-ignored), in order of preference. Only a label, brand and the last 4 digits are stored: the tool refuses card numbers, expiry dates and CVVs. The cards must already be saved on your Just Eat account.
 2. **`prepare_order`** builds the basket and picks the first preferred card that's saved on your account. It pays nothing, and returns a summary (items, total, card, address) and an `order_ref`.
-3. **`place_order`** pays, but only after you confirm. The model must show you the summary and get a clear yes. Where the client supports it, the server also asks you directly in a confirmation prompt before paying. It stops if the total has changed since you confirmed, and each `order_ref` can only be paid once.
+3. If the address you switched to isn't the one Just Eat's checkout would deliver to, `prepare_order` stops instead of sending food to the wrong place.
+4. **`place_order`** pays, but only after you confirm. The model must show you the summary and get a clear yes. Where the client supports it, the server also asks you directly in a confirmation prompt before paying. It stops if the total has changed since you confirmed, and each `order_ref` can only be paid once.
 
 Limits for now: items with required choices (e.g. pick a sauce) aren't supported, so add those in the app. If your bank asks for approval (3-D Secure), you get a link to approve it. Card payment uses Just Eat's unofficial checkout API, and has not yet been tested end-to-end with a real order.
 ## Tools
@@ -131,7 +132,8 @@ Limits for now: items with required choices (e.g. pick a sauce) aren't supported
 
 | Tool | What it does |
 |---|---|
-| `auth_status`, `get_profile`, `get_saved_addresses` | Login status, profile, marketing preferences, addresses |
+| `auth_status`, `get_profile` | Login status, address in use, profile, marketing preferences |
+| `get_saved_addresses` / `use_address` | List your saved addresses, and switch the MCP to one of them or to any UK postcode (searches, scans and orders follow it) |
 | `get_order_history`, `get_order`, `get_spending_summary` | Orders, one order's details, total spent and favourite places |
 | `get_payment_methods` | Takeaway Pay, account credit, and the checkout payment options for your active basket (saved cards, wallets, PayPal, cash) |
 | `check_cash` | Whether one takeaway takes cash, read from Just Eat's own checkout page (Cash is the last payment option when it's offered). Runs in a hidden browser with a throwaway basket that's emptied straight after. Never places an order |
