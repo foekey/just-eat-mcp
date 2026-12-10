@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { API, MENU_CDN, TENANT, request, JustEatError } from "./client.js";
 import { account, locationFor } from "./justeat.js";
 import { emptyBasket } from "./sitecash.js";
+import { setCheckoutAddress } from "./location.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const CARDS_FILE = process.env.JUST_EAT_CARDS_FILE || path.join(ROOT, ".preferred-cards.json");
@@ -110,7 +111,7 @@ function moneyOf(obj, keys) {
 }
 
 /** Step 1: creates a basket and returns a summary + order_ref. Pays nothing. */
-export async function prepareOrder({ slug, postcode, service = "delivery", items }) {
+export async function prepareOrder({ slug, postcode, service = "delivery", items, deliverTo = null }) {
   const { m, it, det } = await menuFiles(slug);
   const menu = (m.Menus || []).find((x) => x.ServiceTypes?.includes(service)) || m.Menus?.[0];
   if (!menu) throw new JustEatError("This restaurant has no menu right now.", 404);
@@ -129,6 +130,30 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
   const basketId = basket?.BasketId;
   if (!basketId) throw new JustEatError("Just Eat didn't create a basket.", 502);
 
+  // Fill in what the website fills in at checkout: name + phone from the profile, ASAP time,
+  // and the delivery address the user chose (or the account default).
+  let addressError = null;
+  try {
+    const prof = await account.profile();
+    const [firstName, ...rest] = String(prof.Name || "").trim().split(/\s+/);
+    await request(`${API}/checkout/${TENANT}/${basketId}`, {
+      auth: true,
+      method: "PATCH",
+      body: [
+        { op: "add", path: "/customer", value: { firstName, lastName: rest.join(" "), phoneNumber: prof.PhoneNumber } },
+        { op: "add", path: "/fulfilment/time", value: { asap: true, scheduled: null } },
+      ],
+    });
+  } catch {}
+  if (service === "delivery") {
+    if (!deliverTo) addressError = "no delivery address: save one on the Just Eat account or give one with use_address";
+    else
+      try {
+        await setCheckoutAddress(basketId, deliverTo);
+      } catch (e) {
+        addressError = e.message;
+      }
+  }
   const [checkout, payOpts] = await Promise.all([account.checkout(basketId).catch((e) => ({ error: e.message })), account.paymentOptions(basketId).catch((e) => ({ error: e.message }))]);
   const total = moneyOf(basket, ["BasketSummary.BasketTotals.Total", "BasketTotals.Total", "Total"]) ?? moneyOf(checkout, ["total", "basketTotal", "totals.total"]);
   const preferred = readPreferredCards();
@@ -149,6 +174,7 @@ export async function prepareOrder({ slug, postcode, service = "delivery", items
   };
 
   const problems = [];
+  if (addressError) problems.push(`Couldn't set the delivery address: ${addressError}`);
   // The checkout delivers to the address Just Eat picked; never let an order go somewhere other
   // than the address the user switched to.
   const coPc = checkout?.fulfilment?.location?.address?.postalCode;

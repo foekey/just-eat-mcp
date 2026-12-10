@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { log } from "./debug.js";
+import { API, TENANT, request } from "./client.js";
 
 const FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".location.json");
 
@@ -34,6 +35,7 @@ export function shapeAddresses(a) {
     addressId: x.AddressId,
     label: [x.Line1, x.Line2, x.Line3, x.City].filter(Boolean).join(", "),
     postcode: x.ZipCode,
+    lines: { line1: x.Line1, line2: x.Line2 || "", line3: x.Line3 || "", city: x.City },
     isAccountDefault: x.AddressId === a.DefaultAddress,
   }));
 }
@@ -49,4 +51,33 @@ export function matchAddress(list, query) {
     list.find((x) => q.split(/\s+/).every((w) => `${x.label} ${x.postcode}`.toLowerCase().includes(w))) ||
     null
   );
+}
+
+/** Looks an address up with Just Eat's own geocoder (the same call its checkout makes). */
+export async function geocode({ line1, line2 = "", city, postcode }) {
+  const g = await request(`${API}/geocode/${TENANT}`, { auth: true, query: { line1, line2, city, postcode, noPostcodeFilter: "true" } });
+  const [lng, lat] = g?.geometry?.coordinates || [];
+  if (lat == null) throw new Error(`Just Eat couldn't find "${[line1, city, postcode].filter(Boolean).join(", ")}". Check the street and postcode.`);
+  const sa = g.properties?.structuredAddress || {};
+  return { lat, lng, area: sa.adminAreaLevel1 || "England", city: sa.city || city, postcode: sa.postcode || postcode };
+}
+
+/**
+ * Points a checkout at a delivery address (what "Add a new address" does on the site).
+ * This only affects that order; Just Eat's saved address book can't be edited through its API.
+ */
+export async function setCheckoutAddress(basketId, a) {
+  const geo = a.lat != null ? a : { ...a, ...(await geocode(a)) };
+  const value = {
+    geolocation: { latitude: geo.lat, longitude: geo.lng },
+    address: {
+      locality: a.city,
+      lines: [a.line1, a.line2, a.line3].filter(Boolean),
+      postalCode: a.postcode,
+      administrativeArea: geo.area || "England",
+      additionalInformation: { entrance: "", floor: "", door: "", companyName: "", block: "", flatNumber: "", intercom: "", apartmentName: "", accessCode: "" },
+    },
+  };
+  await request(`${API}/checkout/${TENANT}/${basketId}`, { auth: true, method: "PATCH", body: [{ op: "add", path: "/fulfilment/location", value }] });
+  log("location", `checkout ${basketId} delivery set to ${a.postcode}`);
 }

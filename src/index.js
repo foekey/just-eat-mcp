@@ -9,7 +9,7 @@ import { HELP_TOPICS, searchHelp } from "./help.js";
 import { scanArea, checkOne, autoScan } from "./cashscan.js";
 import { autoLogin, SNIPPET } from "./autologin.js";
 import * as order from "./order.js";
-import { readLocation, saveLocation, clearLocation, shapeAddresses, matchAddress } from "./location.js";
+import { readLocation, saveLocation, clearLocation, shapeAddresses, matchAddress, geocode } from "./location.js";
 import { checkForUpdate, applyUpdate, lastCheck } from "./update.js";
 import { STAMP, VERSION, COMMIT, log, tail, LOG_FILE } from "./debug.js";
 import { findBrowser, PROFILE_DIR } from "./browser.js";
@@ -417,9 +417,23 @@ tool(
 
 tool(
   "use_address",
-  "Switch the address the MCP works from (searches, what's open, cash scans and orders). Pass a saved address (its number from get_saved_addresses, its postcode, or words from it) or any UK postcode. Pass nothing to go back to the account's default address. Saved on this computer, so it lasts across restarts. This doesn't change anything on the Just Eat account itself.",
-  { address: z.string().optional().describe("Saved address number, postcode or words, or any UK postcode. Empty = back to account default") },
+  "Switch the address the MCP works from: searches, what's open, cash scans, and where orders are delivered. Pass a saved address (its number from get_saved_addresses, its postcode, or words from it); or a NEW full address with line1 + city + postcode (use this when the account is stuck on an old address: orders made by prepare_order are then delivered there); or just a UK postcode for browsing only. Pass nothing to go back to the account default. Remembered on this computer. Just Eat's saved address book itself can't be edited through its API; a new address is added to it by Just Eat once an order is placed there.",
+  {
+    address: z.string().optional().describe("Saved address number, postcode or words; or a UK postcode for browsing. Empty = back to account default"),
+    line1: z.string().optional().describe("New address: house number and street"),
+    line2: z.string().optional().describe("New address: flat / floor (optional)"),
+    city: z.string().optional().describe("New address: town or city"),
+    postcode: z.string().optional().describe("New address: postcode"),
+  },
   async (a) => {
+    if (a.line1 || a.city || a.postcode) {
+      if (!a.line1 || !a.city || !a.postcode) throw new Error("A new address needs line1 (house number and street), city and postcode.");
+      const g = await geocode({ line1: a.line1, line2: a.line2 || "", city: a.city, postcode: a.postcode });
+      const lines = { line1: a.line1.trim(), line2: (a.line2 || "").trim(), line3: "", city: a.city.trim() };
+      const pcNice = a.postcode.replace(/\s+/g, "").toUpperCase().replace(/^(.+)(\d[A-Z]{2})$/, "$1 $2");
+      saveLocation({ source: "new", postcode: pcNice, label: [lines.line1, lines.line2, lines.city].filter(Boolean).join(", "), lines, lat: g.lat, lng: g.lng, area: g.area });
+      return { usingNow: pcNice, address: [lines.line1, lines.line2, lines.city, pcNice].filter(Boolean).join(", "), from: "new address", note: "Searches and scans use this postcode, and prepare_order delivers orders here." };
+    }
     const q = (a.address || "").trim();
     if (!q) {
       clearLocation();
@@ -433,7 +447,7 @@ tool(
       } catch {}
     }
     if (saved) {
-      saveLocation({ source: "saved", addressId: saved.addressId, postcode: saved.postcode, label: saved.label });
+      saveLocation({ source: "saved", addressId: saved.addressId, postcode: saved.postcode, label: saved.label, lines: saved.lines });
       return { usingNow: saved.postcode, address: saved.label, from: "saved address" };
     }
     if (!/^[A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2}$/.test(q))
@@ -446,7 +460,7 @@ tool(
       usingNow: nice,
       area,
       from: "postcode",
-      note: "Searches and cash scans use this postcode. Orders still go to an address saved on the Just Eat account, so add it there before ordering to it.",
+      note: "Searches and cash scans use this postcode. To order here, give the full address (use_address with line1, city and postcode).",
     };
   },
   { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -604,7 +618,14 @@ tool(
   needAuth(async (a) => {
     const p = pc(a.postcode);
     const { slug } = await je.resolveRestaurant(a.restaurant, p);
-    return order.prepareOrder({ slug, postcode: p, service: a.service, items: a.items });
+    // Delivery address: the one chosen with use_address, else the account's default saved address.
+    let chosen = !a.postcode ? readLocation() : null;
+    if (!chosen?.lines) {
+      const list = shapeAddresses(await je.account.addresses());
+      const def = list.find((x) => x.postcode.replace(/\s+/g, "").toUpperCase() === p.replace(/\s+/g, "").toUpperCase()) || list.find((x) => x.isAccountDefault);
+      chosen = def ? { lines: def.lines, postcode: def.postcode } : null;
+    }
+    return order.prepareOrder({ slug, postcode: chosen?.postcode || p, service: a.service, items: a.items, deliverTo: chosen?.lines ? { ...chosen.lines, postcode: chosen.postcode, lat: chosen.lat, lng: chosen.lng, area: chosen.area } : null });
   }),
   WRITE,
 );
