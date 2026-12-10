@@ -4,7 +4,7 @@
 // to the model. If no Chromium browser (Brave, Chrome, Edge) is installed, it falls back to the
 // clipboard method: run a one-line console snippet on just-eat.co.uk.
 import { execFile, spawn } from "node:child_process";
-import { refreshAccessToken, saveBrowserUser, TOKEN_FILE } from "./client.js";
+import { adoptTokens, saveBrowserUser, refreshAccessToken, API, TOKEN_FILE } from "./client.js";
 import { launch, sleep } from "./browser.js";
 
 export const STORAGE_KEY = "oidc.user:https://auth.just-eat.co.uk:consumer_web_je";
@@ -17,6 +17,13 @@ export const READ_TOKEN_JS = `(() => { try { return JSON.parse(localStorage[${JS
 async function browserLogin({ timeoutMs, onStatus }) {
   const b = await launch({ url: LOGIN_URL });
   if (!b) return null;
+  // Drop any stale copy of the login first, so only a real, current website session is picked up.
+  try {
+    const first = await b.firstPage();
+    for (let i = 0; i < 40 && !(await first.eval("location.host.includes('just-eat')").catch(() => false)); i++) await sleep(250);
+    await first.eval(`localStorage.removeItem(${JSON.stringify(STORAGE_KEY)}); location.reload(); true`).catch(() => {});
+    first.close();
+  } catch {}
   onStatus(`Opened a Just Eat sign-in window (${b.exe.split(/[\\/]/).pop()}). Log in there as normal.`);
   const end = Date.now() + timeoutMs;
   try {
@@ -29,8 +36,12 @@ async function browserLogin({ timeoutMs, onStatus }) {
         p.close();
         if (tok && TOKEN_RE.test(tok)) {
           try {
-            await refreshAccessToken(tok); // saves only if Just Eat accepts it
-            saveBrowserUser(user); // lets the cash-check browser be signed in later
+            // Take the window's login as-is (spending its refresh token here would race the website,
+            // which rotates it), check it with a read-only call, then close the window.
+            const res = await fetch(`${API}/consumer/me/orders/uk?pageSize=1`, { headers: { Authorization: `Bearer ${user.access_token}`, "Accept-Tenant": "uk" } });
+            if (!res.ok) throw Object.assign(new Error(String(res.status)), { status: res.status });
+            adoptTokens(user);
+            saveBrowserUser(user); // lets the cash-check window be signed in later
             return { ok: true, message: `Logged in to Just Eat. Tokens saved to ${TOKEN_FILE}.` };
           } catch (e) {
             onStatus(`Login not usable yet (${e.status || e.message}). Still waiting...`);
