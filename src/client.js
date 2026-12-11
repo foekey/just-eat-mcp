@@ -68,6 +68,12 @@ export function hasAuth() {
   return Boolean(t.refresh_token || t.access_token);
 }
 
+let expiredHandler = null;
+/** Called once Just Eat rejects the saved login, so a sign-in window can be offered. */
+export function onSessionExpired(fn) {
+  expiredHandler = fn;
+}
+
 export async function refreshAccessToken(candidate) {
   // With a candidate, the stored login is only replaced if the candidate works.
   const t = candidate ? { refresh_token: candidate } : loadTokens();
@@ -79,9 +85,11 @@ export async function refreshAccessToken(candidate) {
   });
   const body = await res.json().catch(() => ({}));
   log("auth", `token refresh -> ${res.status}${candidate ? " (new login)" : ""}`);
+  // Just Eat rejected the saved login (not a network blip): the session has expired.
+  if (!candidate && (res.status === 400 || res.status === 401)) expiredHandler?.();
   if (!res.ok || !body.access_token)
     throw new JustEatError(
-      `Token refresh failed (${res.status} ${body.error || ""}). Your refresh token has probably expired or been used elsewhere; grab a new one (README: Logging in).`,
+      `Token refresh failed (${res.status} ${body.error || ""}). Your Just Eat login has expired. A Just Eat sign-in window has opened: log in there, then try again (or call the login tool).`,
       res.status,
       body,
     );

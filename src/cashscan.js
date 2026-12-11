@@ -226,11 +226,4 @@ export async function checkOne(slug, postcode, service) {
 }
 
 /** Silent background warm-up: scans the default postcode now and every `everyMinutes`. */
-let autoStarted = false;
-export function autoScan(postcode, everyMinutes = 20) {
-  if (autoStarted) return;
-  autoStarted = true;
-  const go = () => scanArea({ postcode, waitSeconds: 0 }).catch(() => {});
-  go();
-  setInterval(go, everyMinutes * 60_000).unref();
-}
+

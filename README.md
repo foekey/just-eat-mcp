@@ -75,7 +75,7 @@ Either way it pulls the latest version from GitHub and reinstalls dependencies. 
 
 Tools that read restaurants, menus, reviews or what's open work without a login.
 
-The first time the server starts without a login, it opens a separate Just Eat sign-in window (Brave, Chrome or Edge, using its own profile). Log in there as normal. The server picks the login up by itself, saves it and closes the window. You can also start it yourself with the `login` tool or:
+The MCP only opens a window by itself when there is no usable login: the first time it starts, or when Just Eat says the saved login has expired. Otherwise it opens one only when you ask: to log in, or for a cash check (that window opens off-screen and closes when done). Nothing runs in the background. When there is no login, it opens a separate Just Eat sign-in window (Brave, Chrome or Edge, using its own profile). Log in there as normal. The server picks the login up by itself, saves it and closes the window. You can also start it yourself with the `login` tool or:
 
 ```powershell
 npm run login

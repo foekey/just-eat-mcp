@@ -3,10 +3,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { hasAuth, SITE } from "./client.js";
+import { hasAuth, SITE, onSessionExpired } from "./client.js";
 import * as je from "./justeat.js";
 import { HELP_TOPICS, searchHelp } from "./help.js";
-import { scanArea, checkOne, autoScan } from "./cashscan.js";
+import { scanArea, checkOne } from "./cashscan.js";
 import { autoLogin, SNIPPET } from "./autologin.js";
 import * as order from "./order.js";
 import { readLocation, saveLocation, clearLocation, shapeAddresses, matchAddress, geocode } from "./location.js";
@@ -20,7 +20,7 @@ import path from "node:path";
 let loginJob = null;
 function startLogin(timeoutMs) {
   loginJob ||= autoLogin({ timeoutMs }).then((r) => {
-    if (r.ok) loadAccountPostcode().then(startAutoScan);
+    if (r.ok) loadAccountPostcode();
     return r;
   }).finally(() => (loginJob = null));
   return loginJob;
@@ -45,10 +45,16 @@ function loadAccountPostcode() {
 // Order of preference: an address chosen with use_address, the account default, JUST_EAT_POSTCODE.
 const defaultPostcode = () => readLocation()?.postcode || accountPostcode || ENV_POSTCODE;
 const postcodeSourceText = () => (readLocation() ? `chosen with use_address (${readLocation().label || readLocation().postcode})` : accountPostcode ? "your Just Eat default address" : ENV_POSTCODE ? "JUST_EAT_POSTCODE setting" : "none (ask the user)");
-function startAutoScan() {
-  if (hasAuth() && defaultPostcode() && process.env.JUST_EAT_AUTO_SCAN !== "0") autoScan(defaultPostcode());
-}
 const server = new McpServer({ name: "just-eat", version: VERSION });
+
+// Session expired: offer the sign-in window once (not again until a login succeeds).
+let expiryHandled = false;
+onSessionExpired(() => {
+  if (expiryHandled || process.env.JUST_EAT_AUTO_LOGIN === "0") return;
+  expiryHandled = true;
+  log("auth", "saved login rejected: opening sign-in window");
+  startLogin(600_000).then((r) => r.ok && (expiryHandled = false));
+});
 
 // Every reply carries the version, so it's obvious which build produced it.
 const ok = (data) => ({ content: [{ type: "text", text: JSON.stringify(data, null, 1) }, { type: "text", text: STAMP }] });
@@ -694,10 +700,11 @@ server.server.oninitialized = () => {
     server.close().finally(() => process.exit(1));
     return;
   }
-  // First start without a login: open the sign-in window by itself (set JUST_EAT_AUTO_LOGIN=0 to disable).
+  // A browser window only opens by itself when there is no usable login: first start, or when
+  // Just Eat rejects the saved one (session expired). Otherwise only when the user asks (login tool,
+  // or a cash check). Set JUST_EAT_AUTO_LOGIN=0 to never open it by itself.
   if (!hasAuth() && process.env.JUST_EAT_AUTO_LOGIN !== "0") startLogin(600_000);
-  // Keep cash results warm in the background for the default postcode (silent; set JUST_EAT_AUTO_SCAN=0 to disable).
-  else loadAccountPostcode().then(startAutoScan);
+  else loadAccountPostcode();
   checkForUpdate().catch(() => {}); // quiet; the result shows up in auth_status and the update tool
 };
 
